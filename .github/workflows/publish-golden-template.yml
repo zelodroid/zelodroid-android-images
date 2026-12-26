@@ -111,8 +111,8 @@ jobs:
       - name: Check out the lab sources (public, read-only)
         run: |
           set -euo pipefail
-          mkdir -p evidence
           git clone --depth 1 --branch "$LAB_REF" "$LAB_REPOSITORY" .
+          mkdir -p evidence
           git rev-parse HEAD | tee evidence/lab-commit.txt
 
       - uses: actions/setup-go@v5
