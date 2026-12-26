@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          git clone --depth 1 https://github.com/hostinger348/redroid-arm-testing lab
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
           sudo apt-get update -y -qq
           sudo apt-get install -y -qq adb >/dev/null
           docker pull --quiet "$IMG"
