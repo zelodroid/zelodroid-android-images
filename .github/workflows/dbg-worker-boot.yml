@@ -49,6 +49,12 @@ jobs:
             sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
           rm -f /tmp/tpl.tar
           echo "seed done at $(( $(date +%s) - t0 ))s"
+          echo "=== authorize runner adb key (worker fix) ==="
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          ls -la ~/.android/adbkey.pub
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys && wc -l /data/misc/adb/adb_keys'
           PID_=11111111-1111-4111-8111-111111111111
           docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
             --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
@@ -83,6 +89,7 @@ jobs:
             sleep 4
           done
           echo "=== adb devices ==="; adb devices || true
+          echo "=== adb release ==="; timeout 8 adb -s "$PORT" shell 'getprop ro.build.version.release; getprop ro.build.version.sdk' 2>&1 | tr -d '\r' || true
           echo "=== gateway logs ==="; docker logs --tail 25 g1 2>&1 || true
           echo "=== containers ==="; docker ps -a --format '{{.Names}} {{.Status}}' || true
           echo "=== phone boot/exec ==="
