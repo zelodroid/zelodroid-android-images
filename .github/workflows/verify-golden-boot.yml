@@ -1,0 +1,108 @@
+name: Verify golden image boot
+
+# Boots the published golden image with the Phase 6 recipe and checks Android 14
+# + Magisk. On failure it captures the host dmesg tail (the container's init
+# logs go to the kernel log) so the real cause is visible.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4
+  ADB_SERIAL: 127.0.0.1:5555
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb >/dev/null
+          uname -a | tee evidence-uname.txt
+
+      - name: Boot the golden image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cp evidence-uname.txt evidence/ 2>/dev/null || true
+          uname -a | tee evidence/uname.txt
+          docker pull --quiet "$IMG"
+          adb kill-server >/dev/null 2>&1 || true
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          ls -l /dev/binder* > evidence/binder-devices.txt 2>&1 || true
+          grep binder /proc/filesystems >> evidence/binder-devices.txt 2>&1 || true
+          booted=0
+          for boot_attempt in 1 2 3; do
+            echo "boot attempt ${boot_attempt}"
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            binder_args=()
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+              echo "binderfs=mounted"
+            else
+              echo "binderfs=unavailable"
+            fi
+            docker rm -f rd-p6 >/dev/null 2>&1 || true
+            docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+            docker volume create rd-p6-data >/dev/null
+            docker run -d --privileged --name rd-p6 -p 127.0.0.1:5555:5555 -v rd-p6-data:/data "${binder_args[@]}" "$IMG" \
+              androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420
+            booted=0
+            for attempt in $(seq 1 30); do
+              timeout 5 adb connect "$ADB_SERIAL" >/dev/null 2>&1 || true
+              if [ "$(timeout 5 adb -s "$ADB_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                booted=1
+                break
+              fi
+              if [ "$attempt" -eq 20 ]; then
+                logd_state="$(timeout 8 docker exec rd-p6 /system/bin/sh -c 'getprop init.svc.logd' 2>/dev/null | tr -d '\r' || true)"
+                if [ "$logd_state" != "running" ]; then
+                  echo "logd=${logd_state:-missing} after ${attempt} probes; abandoning this boot attempt"
+                  break
+                fi
+              fi
+              sleep 3
+            done
+            if [ "$booted" = 1 ]; then break; fi
+            echo "boot attempt ${boot_attempt} failed"
+            docker ps -a || true
+            timeout 15 docker logs --tail 80 rd-p6 > "evidence/boot-${boot_attempt}-docker.log" 2>&1 || true
+            { sudo dmesg --time-format=iso 2>/dev/null || dmesg 2>/dev/null || true; } | tail -160 > "evidence/boot-${boot_attempt}-dmesg.txt" || true
+            { sudo dmesg --time-format=iso 2>/dev/null || dmesg 2>/dev/null || true; } | grep -iE 'reboot_on_failure|shutdown_command|abort|binder|servicemanager|vold|boringssl|Exec format' | tail -60 > "evidence/boot-${boot_attempt}-abort.txt" || true
+            if [ "$boot_attempt" -lt 3 ]; then
+              docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+              docker rm -f rd-p6 >/dev/null 2>&1 || true
+            fi
+            sleep 5
+          done
+          if [ "$booted" != 1 ]; then
+            echo "redroid_boot=fail"
+            docker logs --tail 120 rd-p6 || true
+            exit 1
+          fi
+          echo "redroid_boot=ok" | tee evidence/boot.txt
+          adb -s "$ADB_SERIAL" root >/dev/null 2>&1 || true
+          sleep 2
+          adb -s "$ADB_SERIAL" shell getprop ro.build.version.release | tr -d '\r' | tee evidence/android-release.txt
+          [ "$(tr -d '\r\n' < evidence/android-release.txt)" = "14" ]
+          adb -s "$ADB_SERIAL" shell 'test -f /system/etc/init/magisk/magisk.apk && echo magisk_apk=present' | tee evidence/magisk-apk.txt
+          grep -q 'magisk_apk=present' evidence/magisk-apk.txt
+          docker rm -f rd-p6 >/dev/null 2>&1 || true
+          docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-boot-verify-${{ github.run_id }}
+          path: evidence/
+          retention-days: 30
