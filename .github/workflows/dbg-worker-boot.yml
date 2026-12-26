@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
   TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v2/zelodroid-data-template-android-14.tar
   TSHA: a37887fdc4e39ddf716f7fda9b80ffd02945abe6e04676ca39b5323d8d71b268
   SEED: "1"
