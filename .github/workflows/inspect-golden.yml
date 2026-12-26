@@ -69,3 +69,21 @@ jobs:
           echo "=== via tar list ==="
           docker cp "$cid:/system/etc/init" - 2>/dev/null | tar -tv 2>/dev/null | grep -i boringssl || true
           docker rm -f "$cid" >/dev/null 2>&1 || true
+
+      - name: Directory dump of system init
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b"
+          cid="$(docker create "$IMG")"
+          mkdir -p dump
+          docker cp "$cid:/system/etc/init" dump/init
+          docker cp "$cid:/system/etc/init/hw/init.rc" dump/initrc.txt
+          echo "=== ls boringssl ==="
+          ls -la dump/init | grep -i boringssl || echo "(none at top level)"
+          echo "=== file content (if present) ==="
+          if [ -f dump/init/boringssl_self_test.rc ]; then head -40 dump/init/boringssl_self_test.rc; else echo "(no regular file)"; fi
+          echo "=== patched init.rc check ==="
+          grep -n "exec_start boringssl" dump/initrc.txt || echo "(no boringssl exec_start)"
+          echo "=== any other abilist32 starts in init dir ==="
+          grep -rn "exec_start.*_32" dump/init 2>/dev/null | head -10 || true
+          docker rm -f "$cid" >/dev/null 2>&1 || true
