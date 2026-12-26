@@ -14,7 +14,7 @@ No secrets, tokens, or personal data live in this repository.
 
 | Android | Variant | Image (ghcr.io) | Template release |
 |---|---|---|---|
-| 14 | golden | `ghcr.io/zelodroid/zelodroid-android-images@sha256:<digest>` — *pending publish* | `android-14-golden-v1` — *pending* |
+| 14 | golden | `ghcr.io/zelodroid/zelodroid-android-images@sha256:ce541e158b638890662bbcd39487334bd346cc0beb9caf2f47d11cc45bc3c57d` — published (tag `android-14-golden-v1`) | `android-14-golden-v1` — *pending* |
 
 (Tags and the catalog are filled by the publish pipeline; software always pins the
 digest and the SHA-256, never a tag.)
