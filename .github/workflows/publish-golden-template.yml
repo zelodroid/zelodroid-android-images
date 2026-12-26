@@ -1,0 +1,579 @@
+name: Publish golden Android 14 data template
+
+# Builds the sanitized Phase 6 golden data template exactly the way Phase 6 built
+# its base-data template: the golden image is booted, the pinned module stack is
+# installed from the public lab repository, the device is checked, then the
+# per-instance identity is stripped, /data is tarred, verified on a fresh volume,
+# and published as a GitHub Release asset (SHA-256 pinned).
+#
+# Production variant: install.sh runs with --no-instruments (the Phase 6 W-09
+# production gate: probe, detector, strong detector and ads probe are lab
+# tooling and are left out of a production image).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LAB_REPOSITORY: https://github.com/hostinger348/redroid-arm-testing
+  LAB_REF: phase10-production
+  LOCAL_TAG: zelodroid/redroid:14-p6
+  TEMPLATE_FILE: zelodroid-data-template-android-14.tar
+  RELEASE_TAG: android-14-golden-v1
+  ADB_SERIAL: 127.0.0.1:5555
+
+jobs:
+  zelosensor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the lab sources (public, read-only)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$LAB_REF" "$LAB_REPOSITORY" .
+          git rev-parse HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build ZeloSensor module and probe
+        working-directory: infra/modules/zelosensor
+        run: gradle :module:assembleDebug :probe:assembleDebug :buildhook:assembleDebug :detect:assembleDebug :strongdetect:assembleDebug :adsprobe:assembleDebug :mocklocation:assembleDebug --no-daemon --stacktrace
+
+      - name: Build the native hide library
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq clang
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "ndk;27.0.12077973" >/dev/null
+          SYSROOT="$ANDROID_SDK_ROOT/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          mkdir -p infra/modules/hide/build
+          # Host clang has no Android runtime; link against the NDK sysroot's
+          # libc explicitly and skip the default (libgcc) startup objects.
+          clang --target=aarch64-linux-android26 --sysroot="$SYSROOT" \
+            -shared -fPIC -O2 -Wall -nostdlib \
+            -L"$SYSROOT/usr/lib/aarch64-linux-android/26" \
+            -o infra/modules/hide/build/libzelohide.so \
+            infra/modules/hide/src/hide.c -lc -ldl
+          file infra/modules/hide/build/libzelohide.so
+
+      - name: Build the Zygisk procfilter module
+        run: |
+          set -euo pipefail
+          # ShadowHook's CMake requires 4.0+, newer than the runner's default.
+          curl -fsSL -o /tmp/cmake.tar.gz \
+            https://github.com/Kitware/CMake/releases/download/v4.0.2/cmake-4.0.2-linux-x86_64.tar.gz
+          tar -xzf /tmp/cmake.tar.gz -C /tmp
+          export PATH="/tmp/cmake-4.0.2-linux-x86_64/bin:$PATH"
+          cmake --version
+          bash infra/modules/procfilter/build.sh --ndk "$ANDROID_SDK_ROOT/ndk/27.0.12077973"
+          file infra/modules/procfilter/zygisk/arm64-v8a.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zelosensor-apks
+          path: |
+            infra/modules/zelosensor/module/build/outputs/apk/debug/*.apk
+            infra/modules/zelosensor/probe/build/outputs/apk/debug/*.apk
+            infra/modules/zelosensor/buildhook/build/outputs/apk/debug/*.apk
+            infra/modules/zelosensor/detect/build/outputs/apk/debug/*.apk
+            infra/modules/zelosensor/strongdetect/build/outputs/apk/debug/*.apk
+            infra/modules/zelosensor/adsprobe/build/outputs/apk/debug/*.apk
+            infra/modules/zelosensor/mocklocation/build/outputs/apk/debug/*.apk
+            infra/modules/hide/build/*.so
+            infra/modules/procfilter/zygisk/*.so
+          retention-days: 14
+
+  template:
+    needs: zelosensor
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      ANDROID: '14'
+      PROFILE: infra/profiles/pixel7-a14/profile.json
+      STAGE_DIR: ${{ github.workspace }}/phase6-stage
+      SKIP_GAPPS: '1'
+      SKIP_IDENTITY: '0'
+      SKIP_CHECKS: '0'
+
+    steps:
+      - name: Check out the lab sources (public, read-only)
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git clone --depth 1 --branch "$LAB_REF" "$LAB_REPOSITORY" .
+          git rev-parse HEAD | tee evidence/lab-commit.txt
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+
+      - name: Unit-test the profile validator
+        run: |
+          set -euo pipefail
+          cd control-plane
+          go test ./internal/profile/... ./cmd/profile-template/... -count=1
+          go build -o /tmp/profile-validate ./cmd/profile-validate
+          go build -o /tmp/profile-template ./cmd/profile-template
+          mkdir -p ../infra/modules/cache
+          ( cd ../infra/proxy && go test ./... -count=1 && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o ../modules/cache/zeloproxy . )
+          /tmp/profile-validate -schema ../config/profile-schema.json \
+            -profile ../infra/profiles/pixel7-a14/profile.json
+
+      - name: Toolchain (same as Phase 6)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb unzip jq sqlite3 brotli zstd >/dev/null
+          docker version --format '{{.Server.Arch}}' | tee evidence/docker-arch.txt
+
+      - name: Compute the frozen image key
+        id: image_key
+        run: |
+          set -euo pipefail
+          key="redroid14-p6-$(find infra/images/redroid-patched -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "$key" | tee evidence/image-key.txt
+
+      - name: Restore the frozen image
+        id: image_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/redroid14-p6-image.tar.zst
+          key: ${{ steps.image_key.outputs.key }}
+
+      - name: Load or build the golden image (exact Phase 6 recipe)
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          start="$(date +%s)"
+          if [ -f /tmp/redroid14-p6-image.tar.zst ]; then
+            zstd -d -c /tmp/redroid14-p6-image.tar.zst | docker load
+            echo "image_cache=hit build_skipped=yes seconds=$(( $(date +%s) - start ))" | tee evidence/image-cache.txt
+          else
+            set +e
+            bash infra/images/redroid-patched/build.sh --android 14 --tag "$LOCAL_TAG" --with-gapps --with-sensors 2>&1 | tee evidence/image-build.log
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -ne 0 ]; then
+              docker info > evidence/docker-info.txt 2>&1 || true
+              docker images > evidence/docker-images.txt 2>&1 || true
+              exit "$status"
+            fi
+            docker save "$LOCAL_TAG" | zstd -T0 -3 > /tmp/redroid14-p6-image.tar.zst
+            echo "image_cache=miss build_skipped=no seconds=$(( $(date +%s) - start )) bytes=$(stat -c %s /tmp/redroid14-p6-image.tar.zst)" | tee evidence/image-cache.txt
+          fi
+          docker image inspect "$LOCAL_TAG" --format '{{.Id}}' | tee evidence/image-id.txt
+
+      - name: Allocate the instance identity
+        run: |
+          set -euo pipefail
+          seed="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          registry="$RUNNER_TEMP/identity-registry.jsonl"
+          /tmp/profile-template -template "$PROFILE" -seed "$seed" \
+            -registry "$registry" -out "$STAGE_DIR/instance.json"
+          /tmp/profile-template -template "$PROFILE" -seed "${seed}-other" \
+            -out "$RUNNER_TEMP/instance-other.json"
+          /tmp/profile-template -template "$PROFILE" -seed "$seed" \
+            -out "$RUNNER_TEMP/instance-same.json"
+          cmp "$STAGE_DIR/instance.json" "$RUNNER_TEMP/instance-same.json"
+          for path in '.device.serialno' '.telephony.imei' '.secure.android_id' '.advertising.gaid' '.network.wifi_mac_persistent' '.network.bluetooth_mac'; do
+            left="$(jq -r "$path" "$STAGE_DIR/instance.json")"
+            right="$(jq -r "$path" "$RUNNER_TEMP/instance-other.json")"
+            if [ "$left" = "$right" ]; then
+              echo "duplicate $path across two seeds: $left"
+              exit 1
+            fi
+          done
+          jq -c '{serialno: .device.serialno, imei: .telephony.imei, meid: .telephony.meid, android_id: .secure.android_id, gaid: .advertising.gaid, wifi_mac: .network.wifi_mac_persistent, bluetooth_mac: .network.bluetooth_mac}' \
+            "$STAGE_DIR/instance.json" | tee evidence/identity-allocate.txt
+          echo "identity_seed=$seed"
+
+      - name: Test and allocate the proxy pool
+        run: |
+          set -euo pipefail
+          chmod +x infra/proxy/*.sh
+          infra/proxy/test_pool.sh "$STAGE_DIR/instance.json" | tee evidence/proxy-pool-test.txt
+          printf '%s\n' \
+            "US,http,gateway,8888,zelo,zelopass" \
+            "US,http,gateway,8889,zelo2,zelopass2" > /tmp/proxy-pool.csv
+          infra/proxy/pool.sh --pool /tmp/proxy-pool.csv \
+            --profile "$STAGE_DIR/instance.json" \
+            --state "$STAGE_DIR/identity/proxy-pool.state" \
+            --registry "$STAGE_DIR/identity/proxy-registry.jsonl" \
+            --out "$STAGE_DIR/identity/proxy-pool.conf" | tee evidence/proxy-pool-allocate.txt
+
+      - name: Stage profile identity
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGE_DIR"
+          infra/identity/inject.sh \
+            --profile "$STAGE_DIR/instance.json" \
+            --data "$STAGE_DIR" \
+            --stage "$STAGE_DIR/identity" \
+            --module-dir "$STAGE_DIR/identity/module" \
+            --validator /tmp/profile-validate \
+            --schema config/profile-schema.json
+          find "$STAGE_DIR/identity/module" -maxdepth 1 -type f -print
+
+      - name: Boot the golden image
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          adb kill-server >/dev/null 2>&1 || true
+          booted=0
+          # vold/servicemanager abort with "Binder driver could not be opened" when the
+          # container cannot open a binder node, and then boot never completes.
+          # binderfs is remounted before every attempt: a stale mount from an
+          # earlier failed attempt is the one thing we can actually reset.
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          ls -l /dev/binder* > evidence/binder-devices.txt 2>&1 || true
+          grep binder /proc/filesystems >> evidence/binder-devices.txt 2>&1 || true
+          refresh_binderfs() {
+            binder_args=()
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              # binderfs creates the nodes 0600 root:root while servicemanager
+              # runs as uid 1000 inside the container.
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder \
+                /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              # The image's init only symlinks /dev/binder when it can mount
+              # binderfs itself; with the host mount already in place that step
+              # is skipped and servicemanager aborts with "Opening '/dev/binder'
+              # failed". Bind the nodes directly so the device exists either way.
+              binder_args=(
+                -v /dev/binderfs:/dev/binderfs
+                -v /dev/binderfs/binder:/dev/binder
+                -v /dev/binderfs/hwbinder:/dev/hwbinder
+                -v /dev/binderfs/vndbinder:/dev/vndbinder
+              )
+              echo "binderfs=mounted"
+            else
+              echo "binderfs=unavailable"
+            fi
+          }
+          for boot_attempt in 1 2 3 4 5 6 7 8; do
+            echo "boot attempt ${boot_attempt}"
+            refresh_binderfs
+            docker rm -f rd-p6 >/dev/null 2>&1 || true
+            docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+            docker volume create rd-p6-data >/dev/null
+            docker run -d --privileged --name rd-p6 \
+              -p 127.0.0.1:5555:5555 \
+              -v rd-p6-data:/data \
+              "${binder_args[@]}" \
+              zelodroid/redroid:14-p6 \
+              androidboot.hardware=redroid \
+              androidboot.use_memfd=true \
+              androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 \
+              androidboot.redroid_height=2400 \
+              androidboot.redroid_dpi=420
+            booted=0
+            # A healthy Redroid boot reaches boot_completed in ~25s. The vold
+            # flake never starts logd, so probe that after ~60s and abandon the
+            # attempt instead of idling for the full timeout.
+            for attempt in $(seq 1 30); do
+              timeout 5 adb connect "$ADB_SERIAL" >/dev/null 2>&1 || true
+              if [ "$(timeout 5 adb -s "$ADB_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                booted=1
+                break
+              fi
+              if [ "$attempt" -eq 20 ]; then
+                logd_state="$(timeout 8 docker exec rd-p6 /system/bin/sh -c 'getprop init.svc.logd' 2>/dev/null | tr -d '\r' || true)"
+                if [ "$logd_state" != "running" ]; then
+                  echo "logd=${logd_state:-missing} after ${attempt} probes; abandoning this boot attempt"
+                  break
+                fi
+              fi
+              sleep 3
+            done
+            if [ "$booted" = 1 ]; then
+              break
+            fi
+            echo "boot attempt ${boot_attempt} failed"
+            docker ps -a || true
+            docker logs --tail 80 rd-p6 > "evidence/boot-${boot_attempt}-docker.log" 2>&1 || true
+            { sudo dmesg --time-format=iso 2>/dev/null || dmesg 2>/dev/null || true; } | tail -40 > "evidence/boot-${boot_attempt}-host-dmesg.txt" || true
+            { sudo dmesg --time-format=iso 2>/dev/null || dmesg 2>/dev/null || true; } | grep -iE 'abort|binder|servicemanager|hwservicemanager|vold' | tail -60 > "evidence/boot-${boot_attempt}-abort.txt" || true
+            timeout 20 docker exec rd-p6 /system/bin/sh -c 'ls -la /dev/binderfs /dev/binder* 2>&1; echo ---; ls -la /dev | head -30' > "evidence/boot-${boot_attempt}-binder.txt" 2>&1 || true
+            timeout 15 docker exec rd-p6 /system/bin/sh -c 'ps -A' > "evidence/boot-${boot_attempt}-ps.txt" 2>&1 || true
+            if [ "$boot_attempt" -lt 8 ]; then
+              docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+              docker rm -f rd-p6 >/dev/null 2>&1 || true
+            fi
+            sleep 5
+          done
+          if [ "$booted" != 1 ]; then
+            echo "redroid_boot=fail"
+            docker logs --tail 120 rd-p6 || true
+            docker exec rd-p6 /system/bin/sh -c 'ps -A' > evidence/container-ps.txt 2>&1 || true
+            docker exec rd-p6 /system/bin/sh -c 'getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim; getprop init.svc.logd' > evidence/container-boot-props.txt 2>&1 || true
+            docker exec rd-p6 /system/bin/sh -c 'ls -la /data/adb /data/adb/magisk /data/adb/modules 2>&1' > evidence/container-data.txt 2>&1 || true
+            docker exec rd-p6 /system/bin/sh -c 'logcat -d -t 300' > evidence/container-logcat.txt 2>&1 || true
+            { sudo dmesg --time-format=iso 2>&1 || dmesg 2>&1 || true; } | tail -120 > evidence/host-dmesg.txt
+            free -m > evidence/host-memory.txt 2>&1 || true
+            docker inspect rd-p6 --format '{{json .Mounts}} {{.Image}} {{.State.Status}} {{.State.ExitCode}}' > evidence/container-inspect.txt 2>&1 || true
+            docker exec rd-p6 /system/bin/sh -c 'dmesg 2>/dev/null | tail -60' > evidence/container-dmesg.txt 2>&1 || true
+            exit 1
+          fi
+          echo "redroid_boot=ok"
+          adb -s "$ADB_SERIAL" root >/dev/null 2>&1 || true
+          sleep 2
+          adb -s "$ADB_SERIAL" shell 'ls -l /system/etc/init/magisk/ 2>/dev/null' | tee evidence/magisk-payload.txt
+          adb -s "$ADB_SERIAL" shell 'ls -l /sbin/magisk 2>/dev/null' | tee evidence/magisk-sbin.txt
+          adb -s "$ADB_SERIAL" shell 'getprop ro.product.model' | tee evidence/model-before.txt
+
+      - name: Start the test egress proxy
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq tinyproxy
+          sudo rm -f /tmp/tinyproxy-8888.log /tmp/tinyproxy-8889.log
+          sudo mkdir -p /run/tinyproxy
+          sudo chown tinyproxy:tinyproxy /run/tinyproxy
+          sudo touch /tmp/tinyproxy-8888.log /tmp/tinyproxy-8889.log
+          sudo chown tinyproxy:tinyproxy /tmp/tinyproxy-8888.log /tmp/tinyproxy-8889.log
+          sudo chmod 0644 /tmp/tinyproxy-8888.log /tmp/tinyproxy-8889.log
+          sudo sh -c 'printf "%s\n" "User tinyproxy" "Group tinyproxy" "Port 8888" "Timeout 600" "Listen 0.0.0.0" "Allow 0.0.0.0/0" "BasicAuth zelo zelopass" "LogLevel Info" "LogFile \"/tmp/tinyproxy-8888.log\"" > /etc/tinyproxy/tinyproxy.conf'
+          sudo sh -c 'printf "%s\n" "User tinyproxy" "Group tinyproxy" "Port 8889" "PidFile \"/run/tinyproxy/zelo2.pid\"" "Timeout 600" "Listen 0.0.0.0" "Allow 0.0.0.0/0" "BasicAuth zelo2 zelopass2" "LogLevel Info" "LogFile \"/tmp/tinyproxy-8889.log\"" > /etc/tinyproxy/zelo2.conf'
+          sudo systemctl restart tinyproxy 2>/dev/null || sudo tinyproxy -c /etc/tinyproxy/tinyproxy.conf
+          sudo tinyproxy -c /etc/tinyproxy/zelo2.conf
+          sleep 1
+          ss -ltn | grep -E ':888[89]'
+
+      - name: Start the SMS provider stub
+        run: |
+          set -euo pipefail
+          nohup python3 infra/sms/mock_server.py --port 8899 > /tmp/sms-mock.log 2>&1 &
+          sleep 1
+          curl -fsS http://127.0.0.1:8899/health
+
+      - name: Test the number rotation policy
+        run: |
+          set -euo pipefail
+          chmod +x infra/sms/*.sh
+          export SMS_BASE_URL=http://127.0.0.1:8899
+          infra/sms/test_rotate.sh "$STAGE_DIR/instance.json" | tee evidence/sms-rotate.txt
+
+      - name: Fetch pinned modules
+        run: |
+          infra/modules/fetch.sh --android 14
+          ls -lh infra/modules/cache
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: zelosensor-apks
+          path: /tmp/zelosensor-apks
+
+      - name: Stage ZeloSensor APKs
+        run: |
+          set -euo pipefail
+          mkdir -p infra/modules/cache
+          MODULE_APK="$(find /tmp/zelosensor-apks -name 'module-debug.apk' | head -n1)"
+          PROBE_APK="$(find /tmp/zelosensor-apks -name 'probe-debug.apk' | head -n1)"
+          BUILD_APK="$(find /tmp/zelosensor-apks -name 'buildhook-debug.apk' | head -n1)"
+          DETECT_APK="$(find /tmp/zelosensor-apks -name 'detect-debug.apk' | head -n1)"
+          STRONG_APK="$(find /tmp/zelosensor-apks -name 'strongdetect-debug.apk' | head -n1)"
+          ADS_APK="$(find /tmp/zelosensor-apks -name 'adsprobe-debug.apk' | head -n1)"
+          MOCK_APK="$(find /tmp/zelosensor-apks -name 'mocklocation-debug.apk' | head -n1)"
+          HIDE_LIB="$(find /tmp/zelosensor-apks -name 'libzelohide.so' | head -n1)"
+          PROC_SO="$(find /tmp/zelosensor-apks -path '*procfilter*' -name 'arm64-v8a.so' | head -n1)"
+          [ -n "$MODULE_APK" ] && [ -n "$PROBE_APK" ] && [ -n "$BUILD_APK" ] && [ -n "$DETECT_APK" ] && [ -n "$STRONG_APK" ] && [ -n "$ADS_APK" ] && [ -n "$MOCK_APK" ] && [ -n "$HIDE_LIB" ] && [ -n "$PROC_SO" ]
+          cp "$MODULE_APK" infra/modules/cache/zelosensor-module.apk
+          cp "$PROBE_APK" infra/modules/cache/zelosensor-probe.apk
+          cp "$BUILD_APK" infra/modules/cache/buildhook-module.apk
+          cp "$DETECT_APK" infra/modules/cache/detect-app.apk
+          cp "$STRONG_APK" infra/modules/cache/strongdetect-app.apk
+          cp "$ADS_APK" infra/modules/cache/adsprobe-app.apk
+          cp "$MOCK_APK" infra/modules/cache/mocklocation-app.apk
+          cp "$HIDE_LIB" infra/modules/cache/libzelohide.so
+          mkdir -p infra/modules/cache/procfilter
+          cp "$PROC_SO" infra/modules/cache/procfilter/arm64-v8a.so
+          ls -lh infra/modules/cache/*.apk infra/modules/cache/*.so infra/modules/cache/procfilter/*.so
+
+      - name: Allocate the instance number
+        run: |
+          set -euo pipefail
+          chmod +x infra/sms/*.sh
+          export SMS_BASE_URL=http://127.0.0.1:8899
+          infra/sms/allocate.sh --profile "$STAGE_DIR/instance.json" --out "$STAGE_DIR/identity/rotate-a.conf"
+          infra/sms/allocate.sh --profile "$STAGE_DIR/instance.json" --out "$STAGE_DIR/identity/sms.conf"
+          first="$(sed -n 's/^SMS_NUMBER=//p' "$STAGE_DIR/identity/rotate-a.conf")"
+          second="$(sed -n 's/^SMS_NUMBER=//p' "$STAGE_DIR/identity/sms.conf")"
+          country="$(sed -n 's/^SMS_COUNTRY=//p' "$STAGE_DIR/identity/sms.conf")"
+          [ "$first" != "$second" ]
+          infra/sms/release.sh --conf "$STAGE_DIR/identity/rotate-a.conf"
+          echo "number=$second country=$country (auto-swapped from $first)" | tee evidence/sms-number.txt
+
+      - name: Install module stack and reboot (production image: --no-instruments)
+        run: |
+          set -euo pipefail
+          args=(
+            --serial "$ADB_SERIAL"
+            --android 14
+            --profile "$STAGE_DIR/identity"
+            --cache "$PWD/infra/modules/cache"
+            --container rd-p6
+            --no-instruments
+          )
+          if [ "${SKIP_GAPPS:-0}" = "1" ]; then args+=(--skip-gapps); fi
+          if [ "${SKIP_IDENTITY:-0}" = "1" ]; then args+=(--skip-identity); fi
+          infra/modules/install.sh "${args[@]}" || {
+              echo "install failed; collecting logs"
+              timeout 15 adb -s "$ADB_SERIAL" shell 'ls -la /data/adb/modules 2>/dev/null' || true
+              timeout 15 docker logs --tail 160 rd-p6 || true
+              timeout 15 adb -s "$ADB_SERIAL" logcat -d -t 400 || true
+              timeout 15 docker exec rd-p6 /system/bin/sh -c 'ps -A' || true
+              exit 1
+            }
+
+      - name: Report second boot
+        run: |
+          set -euo pipefail
+          timeout 15 adb -s "$ADB_SERIAL" shell getprop sys.boot_completed
+          timeout 15 adb -s "$ADB_SERIAL" shell 'getprop ro.product.model'
+          timeout 15 docker ps --filter name=rd-p6 --format '{{.Status}}'
+          sleep 15
+          echo "second_boot=ok"
+
+      - name: Verify identity and module stack
+        run: |
+          set -euo pipefail
+          infra/modules/verify.sh \
+            --serial "$ADB_SERIAL" \
+            --container rd-p6 \
+            --android 14 \
+            --profile "$STAGE_DIR/instance.json" \
+            --stage "$STAGE_DIR/identity" \
+            --json-out evidence/phase6-verify.json \
+            --allow-optional
+
+      - name: Stop the device and sanitize /data (no instance identity in the template)
+        run: |
+          set -euo pipefail
+          docker rm -f rd-p6 >/dev/null 2>&1 || true
+          # The same three per-instance files the Phase 6 fleet clones overwrite
+          # are stripped here; everything else (module stack, configs, first boot
+          # state) stays exactly as Phase 6 left it.
+          docker run --rm -v rd-p6-data:/data busybox:1.36 sh -ec '
+            rm -rf /data/adb/modules/zelodroid_identity
+            rm -f /data/adb/zelodroid/sms.conf
+            rm -f /data/user/0/com.zelodroid.mocklocation/files/location.conf
+            rm -f /data/data/com.zelodroid.mocklocation/files/location.conf
+            rm -f /data/local/tmp/zelodroid-hma-pid
+            rm -rf /data/local/tmp/zelodroid-probe /data/local/tmp/zelodroid-detect /data/local/tmp/zelohide
+            echo sanitized=ok
+          ' | tee evidence/sanitize.txt
+
+      - name: Build the data template tarball
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          docker run --rm -v rd-p6-data:/data -v "$PWD/out:/out" busybox:1.36 tar -C /data -cf "/out/$TEMPLATE_FILE" .
+          ls -l "out/$TEMPLATE_FILE" | tee evidence/template-size.txt
+          ( cd out && sha256sum "$TEMPLATE_FILE" > SHA256SUMS && cat SHA256SUMS ) | tee evidence/template-sha256.txt
+
+      - name: Verify the template on a fresh volume (Android 14, modules, no identity)
+        run: |
+          set -euo pipefail
+          docker rm -f rd-verify >/dev/null 2>&1 || true
+          docker volume rm -f rd-verify-data >/dev/null 2>&1 || true
+          docker volume create rd-verify-data >/dev/null
+          docker run --rm -v rd-verify-data:/data -v "$PWD/out:/out" busybox:1.36 tar -C /data -xf "/out/$TEMPLATE_FILE"
+          refresh_binderfs() {
+            binder_args=()
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+            fi
+          }
+          V_SERIAL=127.0.0.1:5556
+          booted=0
+          for attempt in 1 2 3; do
+            refresh_binderfs
+            docker rm -f rd-verify >/dev/null 2>&1 || true
+            docker run -d --privileged --name rd-verify -p 127.0.0.1:5556:5555 -v rd-verify-data:/data "${binder_args[@]}" \
+              zelodroid/redroid:14-p6 androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
+            booted=0
+            for i in $(seq 1 60); do
+              timeout 5 adb connect "$V_SERIAL" >/dev/null 2>&1 || true
+              if [ "$(timeout 5 adb -s "$V_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=1; break; fi
+              sleep 3
+            done
+            [ "$booted" = 1 ] && break
+            docker logs --tail 60 rd-verify > "evidence/verify-boot-${attempt}.log" 2>&1 || true
+          done
+          [ "$booted" = 1 ]
+          echo "template_boot=ok" | tee evidence/template-boot.txt
+          adb -s "$V_SERIAL" root >/dev/null 2>&1 || true
+          sleep 2
+          rel="$(timeout 10 adb -s "$V_SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
+          echo "release=$rel" | tee evidence/template-release.txt
+          [ "$rel" = "14" ]
+          timeout 15 adb -s "$V_SERIAL" shell 'ls /data/adb/modules' | tr -d '\r' | tee evidence/template-modules.txt
+          for m in zygisksu zygisk_vector zygisk-assistant devicespooflab tricky_store zelodroid_selinux playintegrityf; do
+            grep -q "$m" evidence/template-modules.txt || { echo "missing module $m"; exit 1; }
+          done
+          ! grep -q zelodroid_identity evidence/template-modules.txt
+          timeout 15 adb -s "$V_SERIAL" shell 'test -e /data/adb/zelodroid/sms.conf && echo sms_present || echo sms_absent' | tr -d '\r' | tee evidence/template-sms.txt
+          grep -q sms_absent evidence/template-sms.txt
+          timeout 15 adb -s "$V_SERIAL" shell 'test -e /data/data/com.zelodroid.mocklocation/files/location.conf && echo loc_present || echo loc_absent' | tr -d '\r' | tee evidence/template-location.txt
+          grep -q loc_absent evidence/template-location.txt
+          docker rm -f rd-verify >/dev/null 2>&1 || true
+          docker volume rm -f rd-verify-data >/dev/null 2>&1 || true
+
+      - name: Publish the GitHub Release (template + SHA256SUMS)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG already exists — refusing to overwrite an immutable release"
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Golden Android 14 data template" \
+            --notes "Sanitized Phase 6 golden data template for Android 14 (module stack installed, per-device identity stripped; production image built with --no-instruments). Built by run ${GITHUB_RUN_ID} from lab commit $(cat evidence/lab-commit.txt). Image: ghcr.io/zelodroid/zelodroid-android-images@sha256:ce541e158b638890662bbcd39487334bd346cc0beb9caf2f47d11cc45bc3c57d" \
+            "out/$TEMPLATE_FILE" "out/SHA256SUMS"
+
+      - name: Verify anonymous download and checksum
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$TEMPLATE_FILE"
+          echo "$url" | tee evidence/template-url.txt
+          curl -fsSL -o /tmp/dl-template.tar "$url"
+          echo "$(awk '{print $1}' out/SHA256SUMS)  /tmp/dl-template.tar" | sha256sum --check --status
+          echo "download_sha256=ok" | tee evidence/template-download.txt
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-template-evidence-${{ github.run_id }}
+          path: evidence/
+          retention-days: 90
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo '## Golden Android 14 data template'
+            for f in evidence/lab-commit.txt evidence/image-cache.txt evidence/identity-allocate.txt evidence/sms-number.txt evidence/sanitize.txt evidence/template-size.txt evidence/template-sha256.txt evidence/template-boot.txt evidence/template-release.txt evidence/template-modules.txt evidence/template-sms.txt evidence/template-location.txt evidence/template-url.txt evidence/template-download.txt; do
+              if [ -f "$f" ]; then echo "### $f"; echo '```'; cat "$f"; echo '```'; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
