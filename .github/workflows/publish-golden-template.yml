@@ -417,7 +417,7 @@ jobs:
           infra/sms/release.sh --conf "$STAGE_DIR/identity/rotate-a.conf"
           echo "number=$second country=$country (auto-swapped from $first)" | tee evidence/sms-number.txt
 
-      - name: Install module stack and reboot (production image: --no-instruments)
+      - name: "Install module stack and reboot (production image: --no-instruments)"
         run: |
           set -euo pipefail
           args=(
