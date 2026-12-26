@@ -536,14 +536,14 @@ jobs:
           rel="$(timeout 10 adb -s "$V_SERIAL" shell getprop ro.build.version.release | tr -d '\r')"
           echo "release=$rel" | tee evidence/template-release.txt
           [ "$rel" = "14" ]
-          timeout 15 adb -s "$V_SERIAL" shell 'ls /data/adb/modules' | tr -d '\r' | tee evidence/template-modules.txt
+          timeout 15 docker exec rd-verify /system/bin/sh -c 'ls /data/adb/modules' | tr -d '\r' | tee evidence/template-modules.txt
           for m in zygisksu zygisk_vector zygisk-assistant devicespooflab tricky_store zelodroid_selinux playintegrityf; do
             grep -q "$m" evidence/template-modules.txt || { echo "missing module $m"; exit 1; }
           done
           ! grep -q zelodroid_identity evidence/template-modules.txt
-          timeout 15 adb -s "$V_SERIAL" shell 'test -e /data/adb/zelodroid/sms.conf && echo sms_present || echo sms_absent' | tr -d '\r' | tee evidence/template-sms.txt
+          timeout 15 docker exec rd-verify /system/bin/sh -c 'test -e /data/adb/zelodroid/sms.conf && echo sms_present || echo sms_absent' | tr -d '\r' | tee evidence/template-sms.txt
           grep -q sms_absent evidence/template-sms.txt
-          timeout 15 adb -s "$V_SERIAL" shell 'test -e /data/data/com.zelodroid.mocklocation/files/location.conf && echo loc_present || echo loc_absent' | tr -d '\r' | tee evidence/template-location.txt
+          timeout 15 docker exec rd-verify /system/bin/sh -c 'test -e /data/user/0/com.zelodroid.mocklocation/files/location.conf && echo loc_present || echo loc_absent' | tr -d '\r' | tee evidence/template-location.txt
           grep -q loc_absent evidence/template-location.txt
           docker rm -f rd-verify >/dev/null 2>&1 || true
           docker volume rm -f rd-verify-data >/dev/null 2>&1 || true
