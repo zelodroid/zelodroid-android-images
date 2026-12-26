@@ -1,0 +1,172 @@
+name: Publish golden Android image
+
+# Builds the exact Phase 6 golden image (same recipe, same pins) from the public
+# lab repository and pushes it to ghcr.io/zelodroid/zelodroid-android-images.
+# Output: ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v1 (pinned by digest).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  LAB_REPOSITORY: https://github.com/hostinger348/redroid-arm-testing
+  LAB_REF: phase10-production
+  LOCAL_TAG: zelodroid/redroid:14-p6
+  IMAGE_TAG: ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v1
+  ADB_SERIAL: 127.0.0.1:5555
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Check out the lab sources (public, read-only)
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git clone --depth 1 --branch "$LAB_REF" "$LAB_REPOSITORY" lab
+          git -C lab rev-parse HEAD | tee evidence/lab-commit.txt
+
+      - name: Toolchain (same as Phase 6)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb unzip jq sqlite3 brotli zstd >/dev/null
+          docker version --format '{{.Server.Arch}}' | tee evidence/docker-arch.txt
+
+      - name: Compute the frozen image key
+        id: image_key
+        run: |
+          set -euo pipefail
+          key="redroid14-p6-$(cd lab && find infra/images/redroid-patched -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "$key" | tee evidence/image-key.txt
+
+      - name: Restore the frozen image
+        id: image_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/redroid14-p6-image.tar.zst
+          key: ${{ steps.image_key.outputs.key }}
+
+      - name: Load or build the golden image (exact Phase 6 recipe)
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          start="$(date +%s)"
+          if [ -f /tmp/redroid14-p6-image.tar.zst ]; then
+            zstd -d -c /tmp/redroid14-p6-image.tar.zst | docker load
+            echo "image_cache=hit build_skipped=yes seconds=$(( $(date +%s) - start ))" | tee evidence/image-cache.txt
+          else
+            set +e
+            ( cd lab && bash infra/images/redroid-patched/build.sh --android 14 --tag "$LOCAL_TAG" --with-gapps --with-sensors ) 2>&1 | tee evidence/image-build.log
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -ne 0 ]; then
+              docker info > evidence/docker-info.txt 2>&1 || true
+              docker images > evidence/docker-images.txt 2>&1 || true
+              docker system df > evidence/docker-df.txt 2>&1 || true
+              exit "$status"
+            fi
+            docker save "$LOCAL_TAG" | zstd -T0 -3 > /tmp/redroid14-p6-image.tar.zst
+            echo "image_cache=miss build_skipped=no seconds=$(( $(date +%s) - start )) bytes=$(stat -c %s /tmp/redroid14-p6-image.tar.zst)" | tee evidence/image-cache.txt
+          fi
+          docker image inspect "$LOCAL_TAG" --format '{{.Id}}' | tee evidence/image-id.txt
+
+      - name: Save the frozen image
+        if: steps.image_restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/redroid14-p6-image.tar.zst
+          key: ${{ steps.image_key.outputs.key }}
+
+      - name: Push to ghcr.io
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "$LOCAL_TAG" "$IMAGE_TAG"
+          docker push "$IMAGE_TAG"
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG")"
+          echo "$ref" | tee evidence/image-digest.txt
+          echo "$ref" | grep -Eq '^ghcr\.io/zelodroid/zelodroid-android-images@sha256:[a-f0-9]{64}$'
+
+      - name: Boot the pushed image and verify Android 14 + Magisk
+        run: |
+          set -euo pipefail
+          ref="$(cat evidence/image-digest.txt)"
+          adb kill-server >/dev/null 2>&1 || true
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          booted=0
+          for boot_attempt in 1 2 3 4 5; do
+            echo "boot attempt ${boot_attempt}"
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            binder_args=()
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+            fi
+            docker rm -f rd-p6 >/dev/null 2>&1 || true
+            docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+            docker volume create rd-p6-data >/dev/null
+            docker run -d --privileged --name rd-p6 -p 127.0.0.1:5555:5555 -v rd-p6-data:/data "${binder_args[@]}" "$ref" \
+              androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420
+            booted=0
+            for attempt in $(seq 1 30); do
+              timeout 5 adb connect "$ADB_SERIAL" >/dev/null 2>&1 || true
+              if [ "$(timeout 5 adb -s "$ADB_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                booted=1
+                break
+              fi
+              if [ "$attempt" -eq 20 ]; then
+                logd_state="$(timeout 8 docker exec rd-p6 /system/bin/sh -c 'getprop init.svc.logd' 2>/dev/null | tr -d '\r' || true)"
+                if [ "$logd_state" != "running" ]; then
+                  echo "logd=${logd_state:-missing} after ${attempt} probes; abandoning this boot attempt"
+                  break
+                fi
+              fi
+              sleep 3
+            done
+            if [ "$booted" = 1 ]; then break; fi
+            docker logs --tail 80 rd-p6 > "evidence/boot-${boot_attempt}-docker.log" 2>&1 || true
+          done
+          if [ "$booted" != 1 ]; then
+            echo "redroid_boot=fail"
+            docker logs --tail 120 rd-p6 || true
+            exit 1
+          fi
+          echo "redroid_boot=ok" | tee evidence/boot.txt
+          adb -s "$ADB_SERIAL" root >/dev/null 2>&1 || true
+          sleep 2
+          adb -s "$ADB_SERIAL" shell getprop ro.build.version.release | tr -d '\r' | tee evidence/android-release.txt
+          adb -s "$ADB_SERIAL" shell getprop ro.build.version.sdk | tr -d '\r' | tee evidence/android-sdk.txt
+          [ "$(tr -d '\r\n' < evidence/android-release.txt)" = "14" ]
+          adb -s "$ADB_SERIAL" shell 'ls -l /system/etc/init/magisk/' | tee evidence/magisk-payload.txt
+          adb -s "$ADB_SERIAL" shell 'ls -l /sbin/magisk' 2>/dev/null | tee evidence/magisk-sbin.txt || true
+          adb -s "$ADB_SERIAL" shell 'test -f /system/etc/init/magisk/magisk.apk && echo magisk_apk=present' | tee evidence/magisk-apk.txt
+          grep -q 'magisk_apk=present' evidence/magisk-apk.txt
+          docker rm -f rd-p6 >/dev/null 2>&1 || true
+          docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-image-evidence-${{ github.run_id }}
+          path: evidence/
+          retention-days: 90
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo '## Golden image publish'
+            for f in evidence/image-digest.txt evidence/image-id.txt evidence/image-cache.txt evidence/lab-commit.txt evidence/android-release.txt evidence/magisk-apk.txt evidence/boot.txt; do
+              if [ -f "$f" ]; then echo "### $f"; echo '```'; cat "$f"; echo '```'; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
