@@ -56,3 +56,16 @@ jobs:
           echo "vendor rc content:"
           docker cp "$cid:/vendor/etc/init/boringssl_self_test.rc" - 2>/dev/null | tar -xO 2>/dev/null | head -30 || true
           docker rm -f "$cid" >/dev/null 2>&1 || true
+
+      - name: Dump system boringssl rc
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b"
+          cid="$(docker create "$IMG")"
+          echo "=== ls ==="
+          docker run --rm --entrypoint /system/bin/sh "$IMG" -c 'ls -la /system/etc/init/boringssl* 2>&1' || docker exec 2>/dev/null || true
+          echo "=== system rc content ==="
+          docker cp "$cid:/system/etc/init/boringssl_self_test.rc" - 2>&1 | tar -xO 2>&1 | head -40 || true
+          echo "=== via tar list ==="
+          docker cp "$cid:/system/etc/init" - 2>/dev/null | tar -tv 2>/dev/null | grep -i boringssl || true
+          docker rm -f "$cid" >/dev/null 2>&1 || true
