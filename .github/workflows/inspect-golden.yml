@@ -14,7 +14,7 @@ jobs:
       - name: Pull and print the BoringSSL self-test rc and vold rc
         run: |
           set -euo pipefail
-          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4"
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b"
           docker pull --quiet "$IMG"
           cid="$(docker create "$IMG")"
           for p in /vendor/etc/init/boringssl_self_test.rc /system/etc/init/boringssl_self_test.rc /system/etc/init/vold.rc; do
@@ -31,11 +31,28 @@ jobs:
       - name: Dump init.rc boringssl lines
         run: |
           set -euo pipefail
-          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4"
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b"
           cid="$(docker create "$IMG")"
           docker cp "$cid:/system/etc/init/hw/init.rc" - 2>/dev/null | tar -xO 2>/dev/null > initrc.txt || true
           echo "lines=$(wc -l < initrc.txt)"
           grep -n "boringssl" initrc.txt | head -20
           echo "--- context ---"
           grep -n -B3 -A8 "boringssl_self_test32" initrc.txt | head -60
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+
+      - name: Verify the v3 fixes inside the image
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b"
+          cid="$(docker create "$IMG")"
+          docker cp "$cid:/system/etc/init/hw/init.rc" - 2>/dev/null | tar -xO 2>/dev/null > initrc.txt || true
+          echo "boringssl lines in init.rc:"
+          grep -n "boringssl" initrc.txt | head -30
+          echo "abilist32 lines in init.rc:"
+          grep -n "abilist32" initrc.txt | head -10
+          echo "init rc files mentioning boringssl:"
+          docker cp "$cid:/system/etc/init" - 2>/dev/null | tar -t 2>/dev/null | grep -i boringssl || true
+          docker cp "$cid:/vendor/etc/init" - 2>/dev/null | tar -t 2>/dev/null | grep -i boringssl || true
+          echo "vendor rc content:"
+          docker cp "$cid:/vendor/etc/init/boringssl_self_test.rc" - 2>/dev/null | tar -xO 2>/dev/null | head -30 || true
           docker rm -f "$cid" >/dev/null 2>&1 || true
