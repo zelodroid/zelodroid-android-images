@@ -20,8 +20,9 @@ env:
   LAB_REPOSITORY: https://github.com/hostinger348/redroid-arm-testing
   LAB_REF: phase10-production
   LOCAL_TAG: zelodroid/redroid:14-p6
+  IMAGE_REF: ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4
   TEMPLATE_FILE: zelodroid-data-template-android-14.tar
-  RELEASE_TAG: android-14-golden-v1
+  RELEASE_TAG: android-14-golden-v2
   ADB_SERIAL: 127.0.0.1:5555
 
 jobs:
@@ -138,43 +139,13 @@ jobs:
           sudo apt-get install -y -qq adb unzip jq sqlite3 brotli zstd >/dev/null
           docker version --format '{{.Server.Arch}}' | tee evidence/docker-arch.txt
 
-      - name: Compute the frozen image key
-        id: image_key
+      - name: Pull the published golden image (v2 digest, public)
         run: |
           set -euo pipefail
-          key="redroid14-p6-$(find infra/images/redroid-patched -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-          echo "$key" | tee evidence/image-key.txt
-
-      - name: Restore the frozen image
-        id: image_restore
-        uses: actions/cache/restore@v4
-        with:
-          path: /tmp/redroid14-p6-image.tar.zst
-          key: ${{ steps.image_key.outputs.key }}
-
-      - name: Load or build the golden image (exact Phase 6 recipe)
-        run: |
-          set -euo pipefail
-          mkdir -p evidence
-          start="$(date +%s)"
-          if [ -f /tmp/redroid14-p6-image.tar.zst ]; then
-            zstd -d -c /tmp/redroid14-p6-image.tar.zst | docker load
-            echo "image_cache=hit build_skipped=yes seconds=$(( $(date +%s) - start ))" | tee evidence/image-cache.txt
-          else
-            set +e
-            bash infra/images/redroid-patched/build.sh --android 14 --tag "$LOCAL_TAG" --with-gapps --with-sensors 2>&1 | tee evidence/image-build.log
-            status=${PIPESTATUS[0]}
-            set -e
-            if [ "$status" -ne 0 ]; then
-              docker info > evidence/docker-info.txt 2>&1 || true
-              docker images > evidence/docker-images.txt 2>&1 || true
-              exit "$status"
-            fi
-            docker save "$LOCAL_TAG" | zstd -T0 -3 > /tmp/redroid14-p6-image.tar.zst
-            echo "image_cache=miss build_skipped=no seconds=$(( $(date +%s) - start )) bytes=$(stat -c %s /tmp/redroid14-p6-image.tar.zst)" | tee evidence/image-cache.txt
-          fi
+          docker pull --quiet "$IMAGE_REF"
+          docker tag "$IMAGE_REF" "$LOCAL_TAG"
           docker image inspect "$LOCAL_TAG" --format '{{.Id}}' | tee evidence/image-id.txt
+          echo "$IMAGE_REF" | tee evidence/image-ref.txt
 
       - name: Allocate the instance identity
         run: |
@@ -264,7 +235,7 @@ jobs:
               echo "binderfs=unavailable"
             fi
           }
-          for boot_attempt in 1 2 3 4 5 6 7 8; do
+          for boot_attempt in 1 2 3; do
             echo "boot attempt ${boot_attempt}"
             refresh_binderfs
             docker rm -f rd-p6 >/dev/null 2>&1 || true
@@ -310,7 +281,7 @@ jobs:
             { sudo dmesg --time-format=iso 2>/dev/null || dmesg 2>/dev/null || true; } | grep -iE 'abort|binder|servicemanager|hwservicemanager|vold' | tail -60 > "evidence/boot-${boot_attempt}-abort.txt" || true
             timeout 20 docker exec rd-p6 /system/bin/sh -c 'ls -la /dev/binderfs /dev/binder* 2>&1; echo ---; ls -la /dev | head -30' > "evidence/boot-${boot_attempt}-binder.txt" 2>&1 || true
             timeout 15 docker exec rd-p6 /system/bin/sh -c 'ps -A' > "evidence/boot-${boot_attempt}-ps.txt" 2>&1 || true
-            if [ "$boot_attempt" -lt 8 ]; then
+            if [ "$boot_attempt" -lt 3 ]; then
               docker volume rm -f rd-p6-data >/dev/null 2>&1 || true
               docker rm -f rd-p6 >/dev/null 2>&1 || true
             fi
@@ -559,7 +530,7 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --title "Golden Android 14 data template" \
-            --notes "Sanitized Phase 6 golden data template for Android 14 (module stack installed, per-device identity stripped; production image built with --no-instruments). Built by run ${GITHUB_RUN_ID} from lab commit $(cat evidence/lab-commit.txt). Image: ghcr.io/zelodroid/zelodroid-android-images@sha256:ce541e158b638890662bbcd39487334bd346cc0beb9caf2f47d11cc45bc3c57d" \
+            --notes "Sanitized Phase 6 golden data template for Android 14 (module stack installed, per-device identity stripped; production image built with --no-instruments). Built by run ${GITHUB_RUN_ID} from lab commit $(cat evidence/lab-commit.txt). Image: ${IMAGE_REF}" \
             "out/$TEMPLATE_FILE" "out/SHA256SUMS"
 
       - name: Verify anonymous download and checksum
@@ -584,7 +555,7 @@ jobs:
         run: |
           {
             echo '## Golden Android 14 data template'
-            for f in evidence/lab-commit.txt evidence/image-cache.txt evidence/identity-allocate.txt evidence/sms-number.txt evidence/sanitize.txt evidence/template-size.txt evidence/template-sha256.txt evidence/template-boot.txt evidence/template-release.txt evidence/template-modules.txt evidence/template-sms.txt evidence/template-location.txt evidence/template-url.txt evidence/template-download.txt; do
+            for f in evidence/lab-commit.txt evidence/image-ref.txt evidence/identity-allocate.txt evidence/sms-number.txt evidence/sanitize.txt evidence/template-size.txt evidence/template-sha256.txt evidence/template-boot.txt evidence/template-release.txt evidence/template-modules.txt evidence/template-sms.txt evidence/template-location.txt evidence/template-url.txt evidence/template-download.txt; do
               if [ -f "$f" ]; then echo "### $f"; echo '```'; cat "$f"; echo '```'; fi
             done
           } >> "$GITHUB_STEP_SUMMARY"
