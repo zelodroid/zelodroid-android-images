@@ -40,6 +40,11 @@ jobs:
             --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
             -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
             zelodroid-provider-gateway:session >/dev/null
+          sleep 3
+          echo "=== gateway state ==="
+          docker ps -a --format '{{.Names}} {{.Status}}' || true
+          echo "=== gateway logs ==="
+          docker logs --tail 30 g1 2>&1 || true
           docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
             --cpus "$(nproc)" --memory 6g --network none \
             -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
@@ -54,8 +59,8 @@ jobs:
           docker run --rm --privileged --pid host --network host --entrypoint /usr/local/bin/link.sh \
             zelodroid-provider-gateway:session 1 "$GW" "$PH" || echo "link failed"
           sleep 2
-          PORT=$(docker port g1 5555/tcp)
-          echo "port=$PORT"
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "port=[$PORT]"
           for i in $(seq 1 20); do
             timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
             v=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
@@ -69,6 +74,8 @@ jobs:
           timeout 10 docker exec p1 /system/bin/sh -c 'getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.logd; ps -A | head -20' 2>&1 || true
           echo "=== docker logs p1 (tail) ==="
           docker logs --tail 40 p1 2>&1 || true
+          echo "=== docker logs g1 (tail) ==="
+          docker logs --tail 30 g1 2>&1 || true
           echo "=== host dmesg (tail 120) ==="
           sudo dmesg | tail -120 | tee evidence/dmesg.txt || true
           echo "=== done ==="
