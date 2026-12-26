@@ -14,7 +14,7 @@ jobs:
       - name: Pull and print the BoringSSL self-test rc and vold rc
         run: |
           set -euo pipefail
-          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:ce541e158b638890662bbcd39487334bd346cc0beb9caf2f47d11cc45bc3c57d"
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4"
           docker pull --quiet "$IMG"
           cid="$(docker create "$IMG")"
           for p in /vendor/etc/init/boringssl_self_test.rc /system/etc/init/boringssl_self_test.rc /system/etc/init/vold.rc; do
