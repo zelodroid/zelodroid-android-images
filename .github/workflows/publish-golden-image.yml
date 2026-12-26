@@ -15,7 +15,7 @@ env:
   LAB_REPOSITORY: https://github.com/hostinger348/redroid-arm-testing
   LAB_REF: phase10-production
   LOCAL_TAG: zelodroid/redroid:14-p6
-  IMAGE_TAG: ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v2
+  IMAGE_TAG: ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v3
   ADB_SERIAL: 127.0.0.1:5555
 
 jobs:
@@ -53,12 +53,34 @@ jobs:
           const fs = require('fs');
           const p = 'lab/infra/images/redroid-patched/build.sh';
           let s = fs.readFileSync(p, 'utf8');
+          // 1) vendor rc: drop the 32-bit exec_start line (the lab overlay only
+          //    adds a second `disabled`, which exec_start ignores).
           const anchor = "  sed -i '/^service boringssl_self_test32_vendor /a\\    disabled' \"$self_test_rc\"\n";
           const add = "  sed -i '/^[[:space:]]*exec_start boringssl_self_test32_vendor[[:space:]]*$/d' \"$self_test_rc\"\n";
           if (!s.includes(add)) {
             if (!s.includes(anchor)) { console.error('anchor missing'); process.exit(1); }
-            fs.writeFileSync(p, s.replace(anchor, anchor + add));
+            s = s.replace(anchor, anchor + add);
           }
+          // 2) system init.rc: the base image starts its own 32-bit self-tests
+          //    (boringssl_self_test32 and boringssl_self_test_apex32) on
+          //    ro.product.cpu.abilist32=*; on kernels without 32-bit compat the
+          //    exec fails and reboot_on_failure shuts the container down. Drop
+          //    those two exec_start lines from an overlay copy of init.rc.
+          const rmAnchor = 'docker rm -f "$cid" >/dev/null 2>&1 || true\n';
+          const initBlock = [
+            'init_rc="${BUILD_DIR}/fixes/system/etc/init/hw/init.rc"',
+            'mkdir -p "$(dirname "$init_rc")"',
+            'if docker cp "${cid}:/system/etc/init/hw/init.rc" "$init_rc" 2>/dev/null; then',
+            "  sed -i '/^[[:space:]]*exec_start boringssl_self_test32[[:space:]]*$/d; /^[[:space:]]*exec_start boringssl_self_test_apex32[[:space:]]*$/d' \"$init_rc\"",
+            '  chmod 0644 "$init_rc"',
+            '  echo "patched system init.rc without the 32-bit boringssl self-tests"',
+            'fi',
+          ].join('\n') + '\n';
+          if (!s.includes('init_rc=')) {
+            if (s.split(rmAnchor).length !== 2) { console.error('init anchor missing or repeated'); process.exit(1); }
+            s = s.replace(rmAnchor, initBlock + rmAnchor);
+          }
+          fs.writeFileSync(p, s);
           console.log('boot fix applied');
           JS
 
