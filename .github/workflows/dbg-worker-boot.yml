@@ -20,11 +20,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-
       - name: Prep
         run: |
           set -euo pipefail
+          mkdir -p dbg/gateway
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
           git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
           sudo apt-get update -y -qq
           sudo apt-get install -y -qq adb >/dev/null
