@@ -27,3 +27,15 @@ jobs:
           docker rm -f "$cid" >/dev/null 2>&1 || true
           echo "===== docker history ====="
           docker history --no-trunc "$IMG" | head -14
+
+      - name: Dump init.rc boringssl lines
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4"
+          cid="$(docker create "$IMG")"
+          docker cp "$cid:/system/etc/init/hw/init.rc" - 2>/dev/null | tar -xO 2>/dev/null > initrc.txt || true
+          echo "lines=$(wc -l < initrc.txt)"
+          grep -n "boringssl" initrc.txt | head -20
+          echo "--- context ---"
+          grep -n -B3 -A8 "boringssl_self_test32" initrc.txt | head -60
+          docker rm -f "$cid" >/dev/null 2>&1 || true
