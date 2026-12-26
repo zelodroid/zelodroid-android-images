@@ -1,6 +1,6 @@
 # Android 14 — golden
 
-Status: **published** — image `android-14-golden-v2` and data template release
+Status: **published** — image `android-14-golden-v3`; data template release
 `android-14-golden-v2` (26 Dec 2026).
 
 ## Recipe (must stay exactly as built)
@@ -24,19 +24,33 @@ Status: **published** — image `android-14-golden-v2` and data template release
   sanitized — `/data/adb/modules/zelodroid_identity`, `/data/adb/zelodroid/sms.conf`,
   mocklocation `location.conf` and `/data/local/tmp/zelodroid-*` markers removed.
 
-## Published
+## Published (current: v3 image + v2 template)
 
 | Item | Value |
 |---|---|
-| Image tag | `ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v2` |
-| Image digest ref | `ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4` |
-| Image ID | `sha256:d6c8bb6641f522edf749c3af7769ddfa3644b2c9274394467b6b9c6aa6d2373b` |
-| Template release | `android-14-golden-v2` (published 2026-12-26T18:46:25Z) |
+| Image tag | `ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v3` |
+| Image digest ref | `ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b` |
+| Image ID | `sha256:0c3dcb866f5468e276acb08cb4ad179d05b709efb7aa97787a8fc6e0d35f831d` |
+| Template release | `android-14-golden-v2` (unchanged, pairs with v3) |
 | Template asset | `zelodroid-data-template-android-14.tar` — 958,645,760 bytes |
 | Template SHA-256 | `a37887fdc4e39ddf716f7fda9b80ffd02945abe6e04676ca39b5323d8d71b268` |
 | Template URL | `https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v2/zelodroid-data-template-android-14.tar` |
-| Built | 2026-12-26 — image run 51990180149 (build 45 s), template run 51991358668 |
-| Evidence | `golden-image-evidence-51990180149`, `golden-template-evidence-51991358668`, boot verify run 51991125494 |
+| Built | 2026-12-27 — image v3 run 52009716461 (boot ok, Android 14, Magisk present) |
+| Evidence | run 52009716461 artifact `golden-image-evidence-52009716461` |
+
+Boot fix v3 (supersedes v2, both applied to the cloned lab build script at build time):
+- vendor `/vendor/etc/init/boringssl_self_test.rc`: drop `exec_start boringssl_self_test32_vendor`;
+- system `/system/etc/init/hw/init.rc` overlay: drop `exec_start boringssl_self_test32`
+  and `exec_start boringssl_self_test_apex32` (the base image runs its own 32-bit
+  BoringSSL self-tests on `ro.product.cpu.abilist32=*`; on kernels without 32-bit
+  compat the exec fails and `reboot_on_failure` shuts the container down, Exit 129).
+
+### Superseded — v2
+
+- `android-14-golden-v2` — `ghcr.io/zelodroid/zelodroid-android-images@sha256:c8bc5ebd906cdf0392f9f415d94c8b62994540829c785cb978553d97c30786a4`
+  (image ID `sha256:d6c8bb66…`), run 51990180149. Fixed only the vendor 32-bit self-test;
+  the system `init.rc` 32-bit self-tests still killed boots on runners without 32-bit
+  compat. Kept (immutable), do not use. Its template release is reused by v3.
 
 ### Superseded — v1
 
