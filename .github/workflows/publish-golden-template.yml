@@ -448,7 +448,7 @@ jobs:
           sleep 15
           echo "second_boot=ok"
 
-      - name: Verify the module stack (production stage: lab instruments filtered out)
+      - name: "Verify the module stack (production stage: lab instruments filtered out)"
         run: |
           set -euo pipefail
           # The production image leaves the four lab measuring apps out
