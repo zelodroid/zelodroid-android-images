@@ -1,0 +1,29 @@
+name: Inspect golden image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Pull and print the BoringSSL self-test rc and vold rc
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/zelodroid/zelodroid-android-images@sha256:ce541e158b638890662bbcd39487334bd346cc0beb9caf2f47d11cc45bc3c57d"
+          docker pull --quiet "$IMG"
+          cid="$(docker create "$IMG")"
+          for p in /vendor/etc/init/boringssl_self_test.rc /system/etc/init/boringssl_self_test.rc /system/etc/init/vold.rc; do
+            echo "===== $p ====="
+            docker cp "$cid:$p" - 2>/dev/null | tar -xO 2>/dev/null || echo "(missing)"
+            echo
+          done
+          echo "===== vendor/etc/init listing ====="
+          docker cp "$cid:/vendor/etc/init" - 2>/dev/null | tar -t 2>/dev/null | grep -i "boringssl\|vold" || true
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          echo "===== docker history ====="
+          docker history --no-trunc "$IMG" | head -14
