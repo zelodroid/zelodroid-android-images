@@ -1,7 +1,20 @@
 {
   "schema": 1,
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "artifacts": [
+    {
+      "android_version": 14,
+      "variant": "golden",
+      "build": "v3",
+      "image_tag": "ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v3",
+      "image_ref": "ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b",
+      "image_id": "sha256:0c3dcb866f5468e276acb08cb4ad179d05b709efb7aa97787a8fc6e0d35f831d",
+      "template_url": "https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v2/zelodroid-data-template-android-14.tar",
+      "template_sha256": "a37887fdc4e39ddf716f7fda9b80ffd02945abe6e04676ca39b5323d8d71b268",
+      "template_bytes": 958645760,
+      "source": "phase6 golden recipe (zelodroid/redroid:14-p6) + 32-bit boringssl self-test boot fixes (vendor rc + system init.rc)",
+      "built": "2026-12-27"
+    },
     {
       "android_version": 14,
       "variant": "golden",
@@ -13,7 +26,8 @@
       "template_sha256": "a37887fdc4e39ddf716f7fda9b80ffd02945abe6e04676ca39b5323d8d71b268",
       "template_bytes": 958645760,
       "source": "phase6 golden recipe (zelodroid/redroid:14-p6) + 32-bit boringssl exec_start boot fix",
-      "built": "2026-12-26"
+      "built": "2026-12-26",
+      "superseded": "boot defect: system init.rc 32-bit boringssl self-tests still killed boots on runners without 32-bit compat; use v3"
     },
     {
       "android_version": 14,
