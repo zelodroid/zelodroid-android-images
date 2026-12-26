@@ -32,6 +32,9 @@ jobs:
           sudo apt-get install -y -qq adb >/dev/null
           docker pull --quiet "$IMG"
           docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          echo "=== gateway image bin ==="
+          docker run --rm --entrypoint /bin/ls zelodroid-provider-gateway:session -la /usr/local/bin 2>&1 || true
+          docker run --rm --entrypoint /bin/cat zelodroid-provider-gateway:session /usr/local/bin/link.sh 2>&1 | head -2 | od -c | head -4 || true
           sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
           printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
 
@@ -62,9 +65,11 @@ jobs:
             androidboot.redroid_width=1080 androidboot.redroid_height=1920 androidboot.redroid_dpi=420 >/dev/null
           GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
           echo "gw=$GW phone=$PH"
-          docker run --rm --privileged --pid host --network host --entrypoint /usr/local/bin/link.sh \
-            zelodroid-provider-gateway:session 1 "$GW" "$PH" || echo "link failed"
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH" || echo "link failed"
           sleep 2
+          echo "=== gateway health after link ==="
+          timeout 6 docker exec g1 python3 -c "import urllib.request; print(urllib.request.urlopen('http://10.0.1.1:8080/health', timeout=2).read()[:80])" 2>&1 || echo "health probe failed"
           PORT=$(docker port g1 5555/tcp 2>&1 || true)
           echo "port=[$PORT]"
           adb kill-server >/dev/null 2>&1 || true
