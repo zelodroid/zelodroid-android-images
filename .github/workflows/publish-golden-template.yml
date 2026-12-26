@@ -448,15 +448,26 @@ jobs:
           sleep 15
           echo "second_boot=ok"
 
-      - name: Verify identity and module stack
+      - name: Verify the module stack (production stage: lab instruments filtered out)
         run: |
           set -euo pipefail
+          # The production image leaves the four lab measuring apps out
+          # (install.sh --no-instruments, Phase 6 W-09), so the staged policy is
+          # filtered to what a production device actually carries and the
+          # probe-only in-process block is switched off (no probe installed).
+          vstage="$STAGE_DIR/verify"
+          rm -rf "$vstage"
+          cp -a "$STAGE_DIR/identity" "$vstage"
+          grep -v -E '^(com\.zelodroid\.sensorprobe|com\.zelodroid\.detect|com\.zelodroid\.strongdetect|com\.zelodroid\.adsprobe)$' \
+            "$vstage/shamiko-denylist.txt" > "$vstage/shamiko-denylist.txt.tmp"
+          mv "$vstage/shamiko-denylist.txt.tmp" "$vstage/shamiko-denylist.txt"
+          rm -f "$vstage/policy-probe.txt"
           infra/modules/verify.sh \
             --serial "$ADB_SERIAL" \
             --container rd-p6 \
             --android 14 \
             --profile "$STAGE_DIR/instance.json" \
-            --stage "$STAGE_DIR/identity" \
+            --stage "$vstage" \
             --json-out evidence/phase6-verify.json \
             --allow-optional
 
