@@ -104,8 +104,11 @@ jobs:
           done
           if [ "$ok" != "1" ]; then
             echo "BOOT FAILED"
-            docker logs --tail 30 g1 2>&1 || true
-            docker logs --tail 40 p1 2>&1 || true
+            docker ps -a --format '{{.Names}} {{.Status}}' || true
+            docker exec p1 /system/bin/sh -c 'echo boot=$(getprop sys.boot_completed) zygote=$(getprop init.svc.zygote) sf=$(getprop init.svc.surfaceflinger) logd=$(getprop init.svc.logd); uptime' 2>&1 || true
+            docker logs --tail 60 g1 2>&1 || true
+            docker logs --tail 80 p1 2>&1 || true
+            docker exec p1 logcat -d -t 120 2>&1 | tail -60 || true
             exit 1
           fi
           echo "boot completed at $(( $(date +%s) - t0 ))s"
