@@ -55,6 +55,15 @@ jobs:
           ls -la ~/.android/adbkey.pub
           docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
             sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys && wc -l /data/misc/adb/adb_keys'
+          echo "=== image cache path (0.5.9): save -> load -> inspect -> pull ==="
+          df -h / | tail -1
+          docker save "$IMG" | zstd -T0 -3 -f -o /tmp/img.tar.zst; ls -la /tmp/img.tar.zst
+          zstd -dc /tmp/img.tar.zst | docker load 2>&1 | tail -3 || true
+          docker image inspect "$IMG" >/dev/null 2>&1 && echo "inspect after load: OK" || echo "inspect after load: FAILED"
+          docker pull --quiet "$IMG" && echo "pull-after-load rc=0"
+          docker image inspect "$IMG" --format 'image id after load+pull: {{.Id}}' || echo "inspect after pull: FAILED"
+          rm -f /tmp/img.tar.zst
+          echo "=== image cache path done ==="
           PID_=11111111-1111-4111-8111-111111111111
           docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
             --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
