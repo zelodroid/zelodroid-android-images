@@ -1,0 +1,65 @@
+name: Spike R2d system radio AIDL libs inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+
+jobs:
+  r2d:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$IMG"
+
+      - name: R2d radio AIDL libs + framework jars
+        run: |
+          set -euo pipefail
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/inv && mkdir -p /tmp/inv
+          for f in \
+            /system/lib64/android.hardware.radio-V1-ndk.so \
+            /system/lib64/android.hardware.radio.config-V1-ndk.so \
+            /system/lib64/android.hardware.radio.data-V1-ndk.so \
+            /system/lib64/android.hardware.radio.V1_0.so \
+            /system/lib64/android.hardware.radio@1.0.so \
+            /system/lib64/android.hardware.radio@1.5.so \
+            /system/lib64/android.hardware.radio.config@1.2.so \
+            /system/lib64/vndksupport/libril_headers.so \
+            /vendor/lib64/vndksupport/libril_headers.so \
+            /system/lib64/libril.so \
+            /system/bin/rild \
+            /system/lib64/libreference-ril.so \
+            /system/framework/services.jar \
+            /system/framework/telephony-common.jar \
+            /system/app/Phone/Phone.apk \
+            /system/priv-app/TeleService/TeleService.apk \
+            /system/priv-app/TelephonyProvider/TelephonyProvider.apk \
+            ; do
+            n=$(echo "$f" | tr '/' '_')
+            if docker cp "$cid:$f" "/tmp/inv/$n" 2>/dev/null; then echo "OK   $f ($(stat -c%s /tmp/inv/$n))"; else echo "MISS $f"; fi
+          done
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          echo "=== try container ls (entrypoint ls) ==="
+          docker run --rm --entrypoint /system/bin/ls "$IMG" -la /system/lib64 2>&1 | grep -i -E "radio|telephony|ril" | head -20 || true
+          docker run --rm --entrypoint /system/bin/ls "$IMG" -la /vendor/lib64 2>&1 | grep -i -E "radio|telephony|ril" | head -20 || true
+          echo "=== system radio AIDL libs found ==="
+          ls -la /tmp/inv | grep -i -E "radio|ril|tele" || true
+          echo "=== services.jar has mockmodem classes? ==="
+          if [ -f /tmp/inv/_system_framework_services.jar ]; then
+            unzip -l /tmp/inv/_system_framework_services.jar 2>/dev/null | grep -i -E "mockmodem|TelephonyManager" | head -10 || true
+          fi
+          echo "=== telephony-common.jar mockmodem? ==="
+          if [ -f /tmp/inv/_system_framework_telephony-common.jar ]; then
+            unzip -l /tmp/inv/_system_framework_telephony-common.jar 2>/dev/null | grep -i -E "mockmodem|MockModem|RILJ|RadioIndication" | head -15 || true
+          fi
+          echo "=== android.hardware.radio@1.5.so symbols hint (if any) ==="
+          for x in /tmp/inv/*radio*; do [ -f "$x" ] && echo "$x: $(file -b "$x" | cut -c1-60)"; done || true
+          echo "=== R2D DONE ==="
