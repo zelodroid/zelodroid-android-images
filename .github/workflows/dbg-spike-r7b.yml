@@ -31,14 +31,21 @@ jobs:
           docker cp "$cid":/system/lib64/egl /tmp/gpu_s 2>/dev/null && echo "system egl copied" || echo "no /system/lib64/egl"
           ls -la /tmp/gpu_v 2>/dev/null | head -14 || true
           ls -la /tmp/gpu_s 2>/dev/null | head -14 || true
-          find /tmp/gpu_v /tmp/gpu_s -name '*.so' -size +1M 2>/dev/null | head -12 | while read -r f; do cp "$f" "/tmp/gpu/$(echo $f | tr '/' '_')"; done
+          { find /tmp/gpu_v /tmp/gpu_s -name '*.so' -size +100k 2>/dev/null || true; } | head -12 | while read -r f; do cp "$f" "/tmp/gpu/$(echo $f | tr '/' '_')"; done
           docker rm -f "$cid" >/dev/null 2>&1 || true
           ls -la /tmp/gpu | head -14
+          echo "=== renderer-ish strings in copied libs ==="
+          for f in /tmp/gpu/*.so; do
+            [ -f "$f" ] || continue
+            echo "-- $(basename "$f")"
+            strings -n 6 "$f" | grep -i -E 'swiftshader|opengl es translator|adreno|mali-|qualcomm|renderer' | sort -u | head -12 || true
+          done
+          echo "=== dry-run ==="
           for f in /tmp/gpu/*.so; do
             [ -f "$f" ] || continue
             echo "-- $(basename $f) [Adreno (TM) 740 / Qualcomm]"
-            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Adreno (TM) 740" --vendor Qualcomm "$f" 2>&1 | head -8 || true
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Adreno (TM) 740" --vendor Qualcomm "$f" 2>&1 | head -24 || true
             echo "-- $(basename $f) [Mali-G715-Immortalis / ARM]"
-            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Mali-G715-Immortalis" --vendor ARM "$f" 2>&1 | head -6 || true
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Mali-G715-Immortalis" --vendor ARM "$f" 2>&1 | head -24 || true
           done
           echo "=== ALL SPIKES DONE ==="
