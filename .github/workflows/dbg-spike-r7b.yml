@@ -1,0 +1,43 @@
+name: Spike R7b GPU angle string dry-run
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+
+jobs:
+  r7b:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          docker pull --quiet "$IMG"
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq python3 >/dev/null
+      - name: GPU lib string dry-run
+        run: |
+          set -euo pipefail
+          echo "=== egl dirs in image ==="
+          docker run --rm --entrypoint /system/bin/sh "$IMG" -c 'ls /vendor/lib64/egl /system/lib64/egl 2>/dev/null; echo ---; ls /vendor/lib64 2>/dev/null | grep -i -E "angle|mesa|gles|egl|vulkan" | head -12'
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/gpu && mkdir -p /tmp/gpu
+          for p in /vendor/lib64/egl/libGLESv2_angle.so /vendor/lib64/egl/libEGL_angle.so /vendor/lib64/egl/libGLESv1_CM_angle.so /vendor/lib64/egl/libGLESv2_mesa.so /vendor/lib64/egl/libEGL_mesa.so /system/lib64/egl/libGLESv2_angle.so /system/lib64/egl/libEGL_angle.so; do
+            if docker cp "$cid:$p" "/tmp/gpu/$(echo $p | tr '/' '_')" 2>/dev/null; then echo "copied $p"; fi
+          done
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          ls -la /tmp/gpu | head -14
+          for f in /tmp/gpu/*.so; do
+            [ -f "$f" ] || continue
+            echo "-- $(basename $f) [Adreno (TM) 740 / Qualcomm]"
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Adreno (TM) 740" --vendor Qualcomm "$f" 2>&1 | head -8 || true
+            echo "-- $(basename $f) [Mali-G715-Immortalis / ARM]"
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Mali-G715-Immortalis" --vendor ARM "$f" 2>&1 | head -6 || true
+          done
+          echo "=== ALL SPIKES DONE ==="
