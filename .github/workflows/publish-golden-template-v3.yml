@@ -465,7 +465,7 @@ jobs:
             rm -f /data/adb/modules/playintegrityfix/custom.pif.prop /data/adb/modules/playintegrityfork/custom.pif.prop
             rm -f /data/adb/zelosensor/config.json
             rm -f /data/adb/zelodroid/identity.applied
-            for f in /data/system/users/0/settings_global.xml /data/system/users/1/settings_global.xml; do [ -f "$f" ] && sed -i '/http_proxy/d;/global_proxy_pac_url/d' "$f" || true; done
+            for f in /data/system/users/0/settings_global.xml /data/system/users/1/settings_global.xml; do [ -f "$f" ] && sed -i -e "/http_proxy/d" -e "/global_proxy_pac_url/d" "$f" || true; done
             echo sanitized=ok
           ' | tee evidence/sanitize.txt
 
