@@ -31,6 +31,10 @@ jobs:
           sudo apt-get update -y -qq
           sudo apt-get install -y -qq adb >/dev/null
           docker pull --quiet "$IMG"
+          docker save "$IMG" | zstd -T0 -3 -f -o /tmp/img.tar.zst
+          ID=$(docker image inspect --format '{{.Id}}' "$IMG")
+          docker rmi -f "$ID" >/dev/null
+          docker image inspect "$IMG" >/dev/null 2>&1 && echo "still present before load: yes" || echo "image removed before load"
           docker build -q -t zelodroid-provider-gateway:session dbg/gateway
           echo "=== gateway image bin ==="
           docker run --rm --entrypoint /bin/ls zelodroid-provider-gateway:session -la /usr/local/bin 2>&1 || true
@@ -55,14 +59,14 @@ jobs:
           ls -la ~/.android/adbkey.pub
           docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
             sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys && wc -l /data/misc/adb/adb_keys'
-          echo "=== image cache path (0.5.9): save -> load -> inspect -> pull ==="
-          df -h / | tail -1
-          docker save "$IMG" | zstd -T0 -3 -f -o /tmp/img.tar.zst; ls -la /tmp/img.tar.zst
-          zstd -dc /tmp/img.tar.zst | docker load 2>&1 | tail -3 || true
+          echo "=== image cache path (0.5.9): load -> inspect -> pull ==="
+          ls -la /tmp/img.tar.zst
+          zstd -dc /tmp/img.tar.zst | docker load 2>&1 | tail -2 || true
           docker image inspect "$IMG" >/dev/null 2>&1 && echo "inspect after load: OK" || echo "inspect after load: FAILED"
+          docker image inspect "$IMG" --format 'id after load: {{.Id}}' 2>&1 || true
+          docker image ls --digests | head -6
           docker pull --quiet "$IMG" && echo "pull-after-load rc=0"
           docker image inspect "$IMG" --format 'image id after load+pull: {{.Id}}' || echo "inspect after pull: FAILED"
-          rm -f /tmp/img.tar.zst
           echo "=== image cache path done ==="
           PID_=11111111-1111-4111-8111-111111111111
           docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
