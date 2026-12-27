@@ -1,0 +1,134 @@
+name: Spike R7c GPU pastel dry-run + R9 net probes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v2/zelodroid-data-template-android-14.tar
+  TSHA: a37887fdc4e39ddf716f7fda9b80ffd02945abe6e04676ca39b5323d8d71b268
+
+jobs:
+  r7c:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep (image, gateway, binder slot)
+        run: |
+          set -euo pipefail
+          mkdir -p dbg/gateway
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq python3 >/dev/null
+          docker pull --quiet "$IMG"
+          docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
+          printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
+
+      - name: R7c GPU vulkan.pastel dry-run (no boot)
+        run: |
+          set -euo pipefail
+          echo "=== R7c GPU libs in image ==="
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/gpu && mkdir -p /tmp/gpu
+          docker cp "$cid":/vendor/lib64/hw /tmp/gpu/hw 2>/dev/null && echo "vendor hw copied" || echo "no /vendor/lib64/hw"
+          docker cp "$cid":/vendor/bin/hw /tmp/gpu/bin_hw 2>/dev/null && echo "vendor bin hw copied" || echo "no /vendor/bin/hw"
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          echo "--- hw ---"; ls -la /tmp/gpu/hw 2>/dev/null | head -30 || true
+          echo "--- bin/hw ---"; ls -la /tmp/gpu/bin_hw 2>/dev/null | head -30 || true
+          f=/tmp/gpu/hw/vulkan.pastel.so
+          if [ -f "$f" ]; then
+            ls -la "$f"
+            echo "=== renderer-ish strings in vulkan.pastel.so ==="
+            strings -n 6 "$f" | grep -i -E 'swiftshader|opengl es translator|adreno|mali-|qualcomm|renderer|pastel' | sort -u | head -30 || true
+            echo "=== dry-run Adreno (TM) 740 / Qualcomm ==="
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Adreno (TM) 740" --vendor Qualcomm "$f" 2>&1 | head -40 || true
+            echo "=== dry-run Mali-G715-Immortalis / ARM ==="
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Mali-G715-Immortalis" --vendor ARM "$f" 2>&1 | head -40 || true
+            echo "=== dry-run Mali-G710 / ARM ==="
+            python3 lab/infra/images/redroid-patched/patch_strings.py --dry-run --renderer "Mali-G710" --vendor ARM "$f" 2>&1 | head -40 || true
+          else
+            echo "vulkan.pastel.so NOT in /vendor/lib64/hw"
+          fi
+          echo "=== R7c DONE ==="
+
+      - name: Boot template phone (gateway + link)
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          docker volume create dbgvol >/dev/null
+          docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
+            sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
+          rm -f /tmp/tpl.tar
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys'
+          PID_=11111111-1111-4111-8111-111111111111
+          docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
+            --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
+            -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
+            zelodroid-provider-gateway:session >/dev/null
+          docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
+            --cpus 4 --memory 6g --network none \
+            -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
+            -v /var/lib/fleet/binderfs/1/binder:/dev/binder \
+            -v /var/lib/fleet/binderfs/1/hwbinder:/dev/hwbinder \
+            -v /var/lib/fleet/binderfs/1/vndbinder:/dev/vndbinder \
+            "$IMG" androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_fps=30 androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.1.1 \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 >/dev/null
+          GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH"
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "gateway port=$PORT"
+          adb kill-server >/dev/null 2>&1 || true
+          ok=0
+          for i in $(seq 1 30); do
+            timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+            echo "t=$(( i * 5 ))s adb=[$a]"
+            [ "$a" = "1" ] && { ok=1; break; }
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "BOOT FAILED"
+            docker ps -a --format '{{.Names}} {{.Status}}' || true
+            docker exec p1 /system/bin/sh -c 'echo boot=$(getprop sys.boot_completed) zygote=$(getprop init.svc.zygote) sf=$(getprop init.svc.surfaceflinger) logd=$(getprop init.svc.logd); uptime' 2>&1 || true
+            docker logs --tail 60 g1 2>&1 || true
+            exit 1
+          fi
+          echo "boot completed at $(( $(date +%s) - t0 ))s"
+
+      - name: R9 + R7c runtime probes
+        run: |
+          set -euo pipefail
+          sleep 15
+          echo "=== R7c runtime props ==="
+          docker exec p1 /system/bin/sh -c 'echo egl=$(getprop ro.hardware.egl) vulkan=$(getprop ro.hardware.vulkan) gralloc=$(getprop ro.hardware.gralloc) gpu=$(getprop ro.hardware.gpu)' 2>&1 | tr -d '\r' || true
+          echo "=== R9 interfaces (before) ==="
+          docker exec p1 /system/bin/sh -c 'ip -o link 2>&1; echo ---; ls /sys/class/net' 2>&1 | tr -d '\r' || true
+          echo "=== R9 dummy/veth attempt ==="
+          docker exec p1 /system/bin/sh -c 'ip link add wlan0 type dummy 2>&1; echo dummy_rc=$?' 2>&1 | tr -d '\r' || true
+          docker exec p1 /system/bin/sh -c 'ip link add wl0 type veth peer name wl1 2>&1; echo veth_rc=$?' 2>&1 | tr -d '\r' || true
+          docker exec p1 /system/bin/sh -c 'ip -o link 2>&1; echo ---; ls /sys/class/net' 2>&1 | tr -d '\r' || true
+          echo "=== R9 wifi state ==="
+          docker exec p1 /system/bin/sh -c 'cmd wifi status 2>&1 | head -8' 2>&1 | tr -d '\r' || true
+          docker exec p1 /system/bin/sh -c 'settings get global wifi_on; settings get global wifi_scan_always_enabled' 2>&1 | tr -d '\r' || true
+          docker exec p1 /system/bin/sh -c 'dumpsys wifi 2>&1 | head -20' 2>&1 | tr -d '\r' || true
+          echo "=== R9 connectivity ==="
+          docker exec p1 /system/bin/sh -c 'dumpsys connectivity 2>&1 | grep -E "Active default network|NetworkAgentInfo|Active networks" | head -10' 2>&1 | tr -d '\r' || true
+          echo "=== R7c runtime GLES ==="
+          docker exec p1 /system/bin/sh -c 'dumpsys SurfaceFlinger 2>&1 | grep -i -E "GLES|renderer" | head -6' 2>&1 | tr -d '\r' || true
+          echo "=== R7c SF maps ==="
+          docker exec p1 /system/bin/sh -c 'for p in $(pidof surfaceflinger); do grep -E "GLES|EGL|vulkan|swift|pastel" /proc/$p/maps; done | awk "{print \$6}" | sort -u' 2>&1 | tr -d '\r' || true
+          echo "=== SPIKES DONE ==="
