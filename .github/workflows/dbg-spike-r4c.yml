@@ -145,3 +145,23 @@ jobs:
             echo "$p -> $(timeout 6 adb -s "$PORT" shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $p 2>&1 | tr -d '\r' | tail -1)"
           done
           echo "=== R4b DONE ==="
+
+      - name: R4c XAPK split installs (Chrome, Gmail, Meet, Messages)
+        run: |
+          set -euo pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          for p in com.android.chrome com.google.android.gm com.google.android.apps.tachyon com.google.android.apps.messaging; do
+            rm -rf /tmp/apkx/$p && mkdir -p /tmp/apkx/$p
+            curl -fsSL --retry 3 --max-time 900 "https://github.com/zelodroid/zelodroid-android-images/releases/download/spike-apps-20261227/$p.xapk" -o /tmp/apkx/$p.xapk || { echo "XAPK DOWNLOAD FAIL $p"; continue; }
+            unzip -q /tmp/apkx/$p.xapk -d /tmp/apkx/$p
+            r=$(timeout 600 adb -s "$PORT" install-multiple -r -g -d /tmp/apkx/$p/*.apk 2>&1 | tr -d '\r' | tail -1 || true)
+            echo "xapk install $p: $r"
+          done
+          echo "=== installed after xapk ==="
+          timeout 8 adb -s "$PORT" shell pm list packages 2>/dev/null | tr -d '\r' | grep -E "chrome|gmail|youtube|maps|docs|photos|calendar|tachyon|dialer|messaging" | sort || true
+          echo "=== resolves after xapk ==="
+          for p in com.android.chrome com.google.android.gm com.google.android.apps.tachyon com.google.android.apps.messaging; do
+            echo "$p -> $(timeout 6 adb -s "$PORT" shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $p 2>&1 | tr -d '\r' | tail -1)"
+          done
+          echo "=== R4c XAPK DONE ==="
