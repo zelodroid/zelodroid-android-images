@@ -1,0 +1,163 @@
+name: Spike R13 samsung boot bundle
+
+# R1 of PLAN-SYSTEMWIDE-IDENTITY-0.6.0.md: boot the product recipe (gateway +
+# phone + data template) with the per-device zelodroid_identity module staged
+# into /data BEFORE boot, then read the identity back WITHOUT any hooks:
+# props, settings, MAC, screen, telephony, system proxy.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v2/zelodroid-data-template-android-14.tar
+  TSHA: a37887fdc4e39ddf716f7fda9b80ffd02945abe6e04676ca39b5323d8d71b268
+
+jobs:
+  r1:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep (image, gateway, binder slot)
+        run: |
+          set -euo pipefail
+          mkdir -p dbg/gateway /tmp/stage
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq >/dev/null
+          docker pull --quiet "$IMG"
+          docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
+          printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
+
+      - name: R1 stage identity before boot, boot, read back (no hooks)
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          docker volume create dbgvol >/dev/null
+          docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
+            sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
+          rm -f /tmp/tpl.tar
+          echo "seeded volume at $(( $(date +%s) - t0 ))s"
+          echo "=== template leftovers (before staging) ==="
+          docker run --rm --network none -v dbgvol:/data ubuntu:24.04 sh -ec 'ls /data/adb/modules | head -40; echo ---; for f in /data/adb/zelosensor/config.json /data/adb/modules/playintegrityfix/custom.pif.prop /data/adb/modules/playintegrityfork/custom.pif.prop /data/adb/modules/devicespooflab/config; do ls -la "$f" 2>&1 | head -4; done; echo ---; ls -la /data/adb/zelodroid 2>&1 | head -6'
+
+          jq '.device.manufacturer="samsung" | .device.brand="samsung" | .device.model="SM-S911B" | .device.device_codename="dm1q" | .device.product="dm1q" | .device.board="dm1q" | .device.hardware="qcom" | .device.build_fingerprint="samsung/dm1q/dm1q:14/UP1A.231005.007/S911BXXS3AWF1:user/release-keys" | .device.build_id="UP1A.231005.007" | .device.build_display_id="UP1A.231005.007" | .device.security_patch="2024-06-01" | .hardware.cpu_hardware="qcom" | .hardware.cpu_board="kalama" | .hardware.gpu_renderer="Adreno (TM) 740" | .hardware.gpu_vendor="Qualcomm"' lab/infra/profiles/pixel7-a14/profile.json > /tmp/stage/samsung.json
+          echo "samsung profile:"; jq -c '.device|{manufacturer,brand,model,device_codename,build_fingerprint}' /tmp/stage/samsung.json
+          bash lab/infra/identity/inject.sh \
+            --profile /tmp/stage/samsung.json \
+            --data /tmp/stage --stage /tmp/stage/identity \
+            --module-dir /tmp/stage/identity/module
+          echo "=== generated identity module ==="
+          ls -la /tmp/stage/identity/module
+          echo "=== post-fs-data.sh (head) ==="
+          head -25 /tmp/stage/identity/module/post-fs-data.sh
+          echo "=== service.sh (head) ==="
+          head -15 /tmp/stage/identity/module/service.sh
+          echo "=== proxy.conf present? ==="
+          ls -la /tmp/stage/identity/module/proxy.conf 2>&1 || echo "no proxy.conf (good)"
+
+          docker run --rm --network none -v dbgvol:/data -v /tmp/stage/identity/module:/mod:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/adb/modules && rm -rf /data/adb/modules/zelodroid_identity && cp -a /mod /data/adb/modules/zelodroid_identity && chmod -R 0755 /data/adb/modules/zelodroid_identity && ls -la /data/adb/modules/zelodroid_identity'
+
+          docker run --rm --network none -v dbgvol:/data \
+            -v /tmp/stage/identity/custom.pif.prop:/pif.prop:ro \
+            -v /tmp/stage/identity/sensors.json:/sensors.json:ro ubuntu:24.04 \
+            sh -ec 'for d in playintegrityfix playintegrityfork; do mkdir -p /data/adb/modules/$d; cp /pif.prop /data/adb/modules/$d/custom.pif.prop; done; mkdir -p /data/adb/zelosensor; cp /sensors.json /data/adb/zelosensor/config.json; echo placed pif+sensors'
+
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys'
+
+          PID_=11111111-1111-4111-8111-111111111111
+          docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
+            --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
+            -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
+            zelodroid-provider-gateway:session >/dev/null
+          docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
+            --cpus 4 --memory 6g --network none \
+            -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
+            -v /var/lib/fleet/binderfs/1/binder:/dev/binder \
+            -v /var/lib/fleet/binderfs/1/hwbinder:/dev/hwbinder \
+            -v /var/lib/fleet/binderfs/1/vndbinder:/dev/vndbinder \
+            "$IMG" androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_fps=30 androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.1.1 \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 >/dev/null
+          GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH"
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "gateway port=$PORT"
+          adb kill-server >/dev/null 2>&1 || true
+          ok=0
+          for i in $(seq 1 30); do
+            timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+            echo "t=$(( i * 5 ))s adb=[$a]"
+            [ "$a" = "1" ] && { ok=1; break; }
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "BOOT FAILED"
+            docker ps -a --format '{{.Names}} {{.Status}}' || true
+            docker exec p1 /system/bin/sh -c 'echo boot=$(getprop sys.boot_completed) zygote=$(getprop init.svc.zygote) sf=$(getprop init.svc.surfaceflinger) logd=$(getprop init.svc.logd); uptime' 2>&1 || true
+            docker logs --tail 60 g1 2>&1 || true
+            docker logs --tail 80 p1 2>&1 || true
+            docker exec p1 logcat -d -t 120 2>&1 | tail -60 || true
+            exit 1
+          fi
+          echo "boot completed at $(( $(date +%s) - t0 ))s"
+          sleep 15
+          for i in 1 2 3 4 5 6 7 8; do
+            ap=$(docker exec p1 /system/bin/sh -c 'cat /data/adb/zelodroid/identity.applied 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
+            echo "identity.applied=[$ap]"
+            [ -n "$ap" ] && break
+            sleep 5
+          done
+
+          echo "=== PROPS (no hooks) ==="
+          for k in ro.product.manufacturer ro.product.brand ro.product.model ro.product.device ro.product.name ro.product.board ro.build.fingerprint ro.build.id ro.build.type ro.build.tags ro.build.version.security_patch ro.serialno ro.boot.serialno persist.sys.locale persist.sys.timezone ro.telephony.imei gsm.sim.state gsm.operator.alpha persist.vendor.radio.imsi persist.vendor.advertising.id ro.boot.verifiedbootstate; do
+            printf '%s=[%s]\n' "$k" "$(timeout 6 adb -s "$PORT" shell getprop "$k" 2>/dev/null | tr -d '\r')"
+          done
+          echo "=== SETTINGS ==="
+          echo "android_id=[$(timeout 6 adb -s "$PORT" shell settings get secure android_id | tr -d '\r')]"
+          echo "bluetooth_address=[$(timeout 6 adb -s "$PORT" shell settings get secure bluetooth_address | tr -d '\r')]"
+          echo "http_proxy=[$(timeout 6 adb -s "$PORT" shell settings get global http_proxy | tr -d '\r')]"
+          echo "device_name=[$(timeout 6 adb -s "$PORT" shell settings get global device_name | tr -d '\r')]"
+          echo "=== SCREEN / MAC ==="
+          timeout 6 adb -s "$PORT" shell wm size 2>&1 | tr -d '\r' || true
+          timeout 6 adb -s "$PORT" shell wm density 2>&1 | tr -d '\r' || true
+          timeout 6 adb -s "$PORT" shell ip link show eth0 2>&1 | tr -d '\r' | head -2 || true
+          echo "=== TELEPHONY (registry sample) ==="
+          timeout 8 adb -s "$PORT" shell dumpsys telephony.registry 2>&1 | tr -d '\r' | grep -m 12 -E "mServiceState|mCurPlmn|mSignalStrength|mCallState|mDataConnectionState" || true
+          echo "=== IDENTITY LOGS ==="
+          timeout 6 adb -s "$PORT" shell logcat -d -t 500 2>&1 | grep -E "ZeloIdentity|identity (props|service) applied|DeviceSpoofLab|DSF" | tail -15 | tr -d '\r' || true
+          echo "=== R1 DONE ==="
+
+      - name: R13 samsung boot + R11 device_name + R5 battery + R12 DSF + R2 radio inventory
+        run: |
+          set -euo pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          echo "model=[$(timeout 6 adb -s "$PORT" shell getprop ro.product.model | tr -d '\r')] brand=[$(timeout 6 adb -s "$PORT" shell getprop ro.product.brand | tr -d '\r')]"
+          echo "fp=[$(timeout 6 adb -s "$PORT" shell getprop ro.build.fingerprint | tr -d '\r')]"
+          echo "=== R11 device_name test ==="
+          timeout 6 adb -s "$PORT" shell settings put global device_name "Galaxy S23" || true
+          echo "device_name=[$(timeout 6 adb -s "$PORT" shell settings get global device_name | tr -d '\r')]"
+          echo "=== R5 battery present test ==="
+          timeout 6 adb -s "$PORT" shell dumpsys battery set present true 2>&1 | tr -d '\r' || true
+          timeout 6 adb -s "$PORT" shell dumpsys battery 2>&1 | tr -d '\r' | grep -E "UPDATES|present|level|status|health|temperature" | head -8 || true
+          echo "=== R12 DeviceSpoofLab logs ==="
+          timeout 8 adb -s "$PORT" shell logcat -d 2>&1 | grep -i -E "devicespooflab|No active persona" | tail -6 | tr -d '\r' || true
+          echo "=== R2 radio inventory (phone container) ==="
+          docker exec p1 /system/bin/sh -c 'ls /vendor/bin/hw 2>/dev/null | grep -i -E "radio|rild|modem|ril"; echo ---; ls /vendor/lib64/hw 2>/dev/null | grep -i radio; echo ---; ls /system/bin 2>/dev/null | grep -i -E "^rild$|radio"; echo ---; getprop 2>/dev/null | grep -i -E "ril|radio|modem" | head -25' 2>&1 | tr -d '\r' | head -40 || true
+          echo "=== R3 DONE ==="
