@@ -1,0 +1,194 @@
+name: Publish golden Android image v4
+
+# Builds android-14-golden-v4 on top of the pinned golden-v3 image:
+# MindTheGapps (Android 14 arm64, pinned URL + SHA-256) plus the 10 Google
+# apps and Google Dialer baked into /system/product/app as preinstalled apps.
+# Pushes to ghcr.io/zelodroid/zelodroid-android-images and boots the result
+# on a fresh data volume to verify Android 14, the package list, launchers and
+# the GMS Dynamite surface.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMG_V3: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+  IMAGE_TAG: ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v4
+  MTG_URL: https://github.com/MindTheGapps/14.0.0-arm64/releases/download/MindTheGapps-14.0.0-arm64-20250203_200051/MindTheGapps-14.0.0-arm64-20250203_200051.zip
+  MTG_SHA: 6e1c3616862ce5b33e2b96074f86ae846eb1351a26a980e1ed140f8a7e7a4fd6
+  APPS_BASE: https://github.com/zelodroid/zelodroid-android-images/releases/download/spike-apps-20261227
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb unzip jq >/dev/null
+          docker pull --quiet "$IMG_V3"
+
+      - name: Build v4 context (MindTheGapps + 10 Google apps)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/v4ctx /tmp/v4work && mkdir -p /tmp/v4ctx /tmp/v4work/apkx
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 "$MTG_URL" -o /tmp/v4work/mtg.zip
+          echo "$MTG_SHA  /tmp/v4work/mtg.zip" | sha256sum --check -
+          unzip -q /tmp/v4work/mtg.zip 'system/*' -d /tmp/v4ctx
+          echo "mtg files: $(find /tmp/v4ctx/system -type f | wc -l)"
+
+          APKS="com.google.android.youtube com.google.android.apps.maps com.google.android.apps.docs com.google.android.apps.photos com.google.android.calendar com.google.android.dialer"
+          XAPKS="com.android.chrome com.google.android.gm com.google.android.apps.tachyon com.google.android.apps.messaging"
+          for p in $APKS; do
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 900 "$APPS_BASE/$p.apk" -o "/tmp/v4work/$p.apk" &
+          done
+          for p in $XAPKS; do
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 900 "$APPS_BASE/$p.xapk" -o "/tmp/v4work/$p.xapk" &
+          done
+          wait
+          ls -la /tmp/v4work | head -20
+
+          app_dir() { mkdir -p "/tmp/v4ctx/system/product/app/$1"; }
+          place_apk() {
+            app_dir "$1"
+            cp "/tmp/v4work/$2.apk" "/tmp/v4ctx/system/product/app/$1/$1.apk"
+          }
+          place_apk YouTube com.google.android.youtube
+          place_apk Maps com.google.android.apps.maps
+          place_apk Drive com.google.android.apps.docs
+          place_apk Photos com.google.android.apps.photos
+          place_apk CalendarGoogle com.google.android.calendar
+          place_apk GoogleDialer com.google.android.dialer
+
+          place_xapk() {
+            app_dir "$1"
+            rm -rf "/tmp/v4work/apkx/$1" && mkdir -p "/tmp/v4work/apkx/$1"
+            unzip -q "/tmp/v4work/$2.xapk" '*.apk' -d "/tmp/v4work/apkx/$1"
+            for f in /tmp/v4work/apkx/$1/*.apk; do
+              base="$(basename "$f")"
+              if [ "$base" = "$2.apk" ]; then
+                cp "$f" "/tmp/v4ctx/system/product/app/$1/$1.apk"
+              else
+                cp "$f" "/tmp/v4ctx/system/product/app/$1/$base"
+              fi
+            done
+            echo "xapk $1: $(ls /tmp/v4work/apkx/$1/*.apk | wc -l) apks"
+          }
+          place_xapk Chrome com.android.chrome
+          place_xapk Gmail com.google.android.gm
+          place_xapk Meet com.google.android.apps.tachyon
+          place_xapk Messages com.google.android.apps.messaging
+
+          echo "=== baked app dirs ==="
+          find /tmp/v4ctx/system/product/app -maxdepth 2 -type f | sort | head -50
+          du -sh /tmp/v4ctx
+
+      - name: Build and push golden image v4
+        run: |
+          set -euo pipefail
+          printf 'FROM %s\nCOPY system/ /system/\n' "$IMG_V3" > /tmp/v4work/Dockerfile
+          docker build -q -f /tmp/v4work/Dockerfile -t zelodroid/redroid:14-v4 /tmp/v4ctx
+          docker image inspect zelodroid/redroid:14-v4 --format '{{.Id}}' | tee evidence/image-id.txt
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag zelodroid/redroid:14-v4 "$IMAGE_TAG"
+          docker push "$IMAGE_TAG"
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG")"
+          echo "$ref" | tee evidence/image-digest.txt
+          echo "$ref" | grep -Eq '^ghcr\.io/zelodroid/zelodroid-android-images@sha256:[a-f0-9]{64}$'
+
+      - name: Boot v4 on fresh volume and verify apps
+        run: |
+          set -euo pipefail
+          ref="$(cat evidence/image-digest.txt)"
+          adb kill-server >/dev/null 2>&1 || true
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          booted=0
+          for boot_attempt in 1 2 3; do
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            binder_args=()
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+            fi
+            docker rm -f v4rd >/dev/null 2>&1 || true
+            if [ "$boot_attempt" = "1" ]; then
+              docker volume rm -f v4rd-data >/dev/null 2>&1 || true
+              docker volume create v4rd-data >/dev/null
+            fi
+            docker run -d --privileged --name v4rd -p 127.0.0.1:5555:5555 -v v4rd-data:/data "${binder_args[@]}" "$ref" \
+              androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420
+            t0=$(date +%s)
+            booted=0
+            for attempt in $(seq 1 40); do
+              timeout 5 adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+              if [ "$(timeout 5 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                booted=1
+                echo "boot_attempt=$boot_attempt boot_seconds=$(( $(date +%s) - t0 ))" | tee evidence/boot-seconds.txt
+                break
+              fi
+              if [ "$attempt" -eq 30 ]; then
+                logd_state="$(timeout 8 docker exec v4rd /system/bin/sh -c 'getprop init.svc.logd' 2>/dev/null | tr -d '\r' || true)"
+                if [ "$logd_state" != "running" ]; then echo "logd=${logd_state:-missing}; abandoning boot attempt"; break; fi
+              fi
+              sleep 3
+            done
+            if [ "$booted" = 1 ]; then break; fi
+            docker logs --tail 60 v4rd > "evidence/boot-${boot_attempt}-docker.log" 2>&1 || true
+          done
+          if [ "$booted" != 1 ]; then
+            echo "v4 boot failed"
+            docker logs --tail 120 v4rd || true
+            exit 1
+          fi
+          adb -s 127.0.0.1:5555 root >/dev/null 2>&1 || true
+          sleep 3
+          adb -s 127.0.0.1:5555 shell getprop ro.build.version.release | tr -d '\r' | tee evidence/android-release.txt
+          [ "$(tr -d '\r\n' < evidence/android-release.txt)" = "14" ]
+          sleep 20
+          adb -s 127.0.0.1:5555 shell pm list packages | tr -d '\r' | sed 's/^package://' | sort > evidence/packages.txt
+          echo "packages: $(wc -l < evidence/packages.txt)"
+          missing=0
+          for pkg in com.android.vending com.google.android.gms com.google.android.gsf com.google.android.googlequicksearchbox com.android.chrome com.google.android.gm com.google.android.youtube com.google.android.apps.maps com.google.android.apps.docs com.google.android.apps.photos com.google.android.calendar com.google.android.apps.tachyon com.google.android.dialer com.google.android.apps.messaging com.android.settings com.android.contacts com.android.camera2 com.android.deskclock com.android.calculator2; do
+            if grep -qx "$pkg" evidence/packages.txt; then echo "PKG ok  $pkg"; else echo "PKG MISSING $pkg"; missing=1; fi
+          done
+          if grep -qE '(com\.android|com\.google\.android)\.documentsui' evidence/packages.txt; then echo "PKG ok  documentsui"; else echo "PKG MISSING documentsui"; missing=1; fi
+          [ "$missing" = "0" ]
+          echo "=== resolves ==="
+          for pkg in com.android.vending com.android.chrome com.google.android.gm com.google.android.youtube com.google.android.apps.maps com.google.android.apps.docs com.google.android.apps.photos com.google.android.calendar com.google.android.apps.tachyon com.google.android.dialer com.google.android.apps.messaging com.google.android.googlequicksearchbox; do
+            r=$(timeout 15 adb -s 127.0.0.1:5555 shell cmd package resolve-activity --brief "$pkg" 2>/dev/null | tr -d '\r' | tail -1 || true)
+            echo "resolve $pkg => $r"
+          done
+          echo "=== versions ==="
+          adb -s 127.0.0.1:5555 shell dumpsys package com.google.android.gms | grep -m2 -E "versionName|versionCode" | tr -d '\r' || true
+          adb -s 127.0.0.1:5555 shell dumpsys package com.android.vending | grep -m2 -E "versionName" | tr -d '\r' || true
+          echo "=== GMS dynamite tells ==="
+          timeout 10 adb -s 127.0.0.1:5555 shell logcat -d 2>/dev/null | grep -c -E "Invalid GmsCore APK" > evidence/dynamite.txt || true
+          cat evidence/dynamite.txt
+          docker rm -f v4rd >/dev/null 2>&1 || true
+          docker volume rm -f v4rd-data >/dev/null 2>&1 || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-image-v4-evidence-${{ github.run_id }}
+          path: evidence/
+          retention-days: 90
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo '## Golden image v4 publish'
+            for f in evidence/image-digest.txt evidence/image-id.txt evidence/boot-seconds.txt evidence/android-release.txt evidence/dynamite.txt; do
+              if [ -f "$f" ]; then echo "### $f"; echo '```'; cat "$f"; echo '```'; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
