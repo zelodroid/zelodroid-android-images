@@ -132,7 +132,7 @@ jobs:
           for p in $PKGS; do
             f="/tmp/apks/$p.apk"
             if [ -s "$f" ]; then
-              r=$(timeout 150 adb -s "$PORT" install -r -g -d "$f" 2>&1 | tr -d '\r' | tail -1 || true)
+              r=$(timeout 600 adb -s "$PORT" install -r -g -d "$f" 2>&1 | tr -d '\r' | tail -1 || true)
               echo "install $p: $r"
             else
               echo "install $p: (no file)"
