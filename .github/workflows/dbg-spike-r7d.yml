@@ -29,39 +29,22 @@ jobs:
           docker cp "$cid":/vendor/lib64/hw/vulkan.pastel.so /tmp/a/vulkan.pastel.so
           docker rm -f "$cid" >/dev/null 2>&1 || true
           cd /tmp/a
+          echo "aW1wb3J0IHN5cwpmPXN5cy5hcmd2WzFdOyBvZmY9aW50KHN5cy5hcmd2WzJdLDE2KTsgYmVmb3JlPWludChzeXMuYXJndlszXSk7IGFmdGVyPWludChzeXMuYXJndls0XSkKZGF0YT1vcGVuKGYsJ3JiJykucmVhZCgpCnN0YXJ0PW1heCgwLG9mZi1iZWZvcmUpCnNlZz1kYXRhW3N0YXJ0Om9mZithZnRlcl0KcG9zPXN0YXJ0CmZvciBwYXJ0IGluIHNlZy5zcGxpdChiJ1x4MDAnKToKICAgIGlmIHBhcnQ6IHByaW50KGhleChwb3MpLCBwYXJ0WzoxNjBdKQogICAgcG9zKz1sZW4ocGFydCkrMQo=" | base64 -d > /tmp/ctx.py
           echo "=== ANGLE ( offsets (libGLESv2_angle) ==="
-          strings -t x libGLESv2_angle.so | grep -n -E "ANGLE \(|ANGLE$|Vulkan %|Vulkan 1\.|OpenGL ES %|%s, Vulkan|%s \(%s" | head -20 || true
+          strings -t x libGLESv2_angle.so | grep -E "ANGLE \(|Vulkan %|Vulkan 1\.|OpenGL ES %|%s, Vulkan|%s \(%s" | head -20 || true
           off=$(strings -t x libGLESv2_angle.so | awk '/ANGLE \(/ {print $1; exit}')
           echo "ANGLE( offset = $off"
-          if [ -n "$off" ]; then
-            python3 -c "
-import sys
-off=int(sys.argv[1],16)
-data=open('libGLESv2_angle.so','rb').read()
-seg=data[max(0,off-320):off+480]
-for i,part in enumerate(seg.split(b'\x00')):
-    if part:
-        print(hex(max(0,off-320)+sum(len(x)+1 for x in seg.split(b'\x00')[:i])), part[:160])
-" "$off" || true
-          fi
+          if [ -n "$off" ]; then python3 /tmp/ctx.py libGLESv2_angle.so "$off" 320 480 || true; fi
           echo "=== Google strings offsets ==="
-          strings -t x libGLESv2_angle.so | grep -E " Google|^ *[0-9a-f]+ Google|Google Inc" | head -12 || true
+          strings -t x libGLESv2_angle.so | grep -E "Google" | head -12 || true
           goff=$(strings -t x libGLESv2_angle.so | awk '$2=="Google" {print $1; exit}')
           echo "plain Google offset = $goff"
-          if [ -n "$goff" ]; then
-            python3 -c "
-import sys
-off=int(sys.argv[1],16)
-data=open('libGLESv2_angle.so','rb').read()
-seg=data[max(0,off-96):off+160]
-pos=max(0,off-96)
-for part in seg.split(b'\x00'):
-    if part: print(hex(pos), part[:120])
-    pos+=len(part)+1
-" "$goff" || true
-          fi
+          if [ -n "$goff" ]; then python3 /tmp/ctx.py libGLESv2_angle.so "$goff" 96 160 || true; fi
           echo "=== pastel SwiftShader contexts ==="
           strings -t x vulkan.pastel.so | grep -E "SwiftShader|LLVM 10|Subzero|0x0000C0DE|Swiftshader Pastel" | head -20 || true
+          so=$(strings -t x vulkan.pastel.so | awk '/SwiftShader Device/ {print $1; exit}')
+          echo "SwiftShader Device offset = $so"
+          if [ -n "$so" ]; then python3 /tmp/ctx.py vulkan.pastel.so "$so" 160 320 || true; fi
           echo "=== libEGL_angle Google/SwiftShader ==="
           strings -n 5 libEGL_angle.so | grep -i -E "google|swiftshader|angle" | sort -u | head -12 || true
           echo "=== R7D DONE ==="
