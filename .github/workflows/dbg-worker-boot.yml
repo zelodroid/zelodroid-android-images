@@ -64,7 +64,7 @@ jobs:
           zstd -dc /tmp/img.tar.zst | docker load 2>&1 | tail -2 || true
           docker image inspect "$IMG" >/dev/null 2>&1 && echo "inspect after load: OK" || echo "inspect after load: FAILED"
           docker image inspect "$IMG" --format 'id after load: {{.Id}}' 2>&1 || true
-          docker image ls --digests | head -6
+          docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}} {{.ID}}' || true
           docker pull --quiet "$IMG" && echo "pull-after-load rc=0"
           docker image inspect "$IMG" --format 'image id after load+pull: {{.Id}}' || echo "inspect after pull: FAILED"
           echo "=== image cache path done ==="
@@ -105,6 +105,7 @@ jobs:
           echo "=== adb release ==="; timeout 8 adb -s "$PORT" shell 'getprop ro.build.version.release; getprop ro.build.version.sdk' 2>&1 | tr -d '\r' || true
           echo "=== gateway logs ==="; docker logs --tail 25 g1 2>&1 || true
           echo "=== containers ==="; docker ps -a --format '{{.Names}} {{.Status}}' || true
+          docker inspect p1 --format 'phone: {{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}}' || true
           echo "=== phone boot/exec ==="
           timeout 8 docker exec p1 /system/bin/sh -c 'getprop sys.boot_completed; getprop init.svc.adbd; getprop init.svc.zygote; ps -A | head -8' 2>&1 || true
           echo "=== done ==="
