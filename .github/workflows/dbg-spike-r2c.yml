@@ -1,0 +1,74 @@
+name: Spike R2c RIL inventory + R7d ANGLE strings
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+
+jobs:
+  inv:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$IMG"
+
+      - name: R2c RIL / telephony inventory (no boot)
+        run: |
+          set -euo pipefail
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/inv && mkdir -p /tmp/inv
+          collect() { # remote path, local name
+            if docker cp "$cid:$1" "/tmp/inv/$2" 2>/dev/null; then echo "copied $1"; else echo "MISSING $1"; fi
+          }
+          collect /vendor/bin/hw bin_hw
+          collect /vendor/etc/init vendor_init
+          collect /vendor/etc/vintf vintf
+          collect /vendor/lib64/hw hw
+          collect /vendor/lib64/egl egl
+          for f in libril.so libreference-ril.so libreference-ril-qemu.so librilutils.so libqti-ril.so libsec-ril.so libu-ril.so libatci-ril.so libmock-ril.so; do
+            collect "/vendor/lib64/$f" "v_$f"
+            collect "/system/lib64/$f" "s_$f"
+          done
+          collect /vendor/bin/hw/rild rild
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          echo "=== vendor/bin/hw ==="; ls -la /tmp/inv/bin_hw 2>/dev/null || true
+          echo "=== vendor/lib64/hw ==="; ls -la /tmp/inv/hw 2>/dev/null || true
+          echo "=== RIL libs found ==="; ls -la /tmp/inv | grep -E "libril|ril|rild" || echo "(none)"
+          echo "=== rild ELF NEEDED ==="
+          if [ -f /tmp/inv/rild ]; then
+            readelf -d /tmp/inv/rild 2>/dev/null | grep NEEDED | head -20 || strings -n 4 /tmp/inv/rild | grep -E "\.so" | head -20
+          else echo "rild not copied"; fi
+          echo "=== vendor init rc (radio/ril) ==="
+          grep -r -n -i -E "ril|radio|modem|rild" /tmp/inv/vendor_init 2>/dev/null | head -40 || true
+          echo "=== vintf radio entries ==="
+          grep -r -n -i -E "radio|ril" /tmp/inv/vintf 2>/dev/null | head -30 || true
+          echo "=== telephony manifests? ==="
+          ls -la /tmp/inv/vendor_init 2>/dev/null | head -20 || true
+          echo "=== R7d ANGLE strings (libGLESv2_angle.so) ==="
+          f=/tmp/inv/egl/libGLESv2_angle.so
+          if [ -f "$f" ]; then
+            ls -la "$f"
+            echo "--- lines with ANGLE ( ---"
+            strings -n 6 "$f" | grep -F "ANGLE (" | head -10 || true
+            echo "--- version/renderer format-ish ---"
+            strings -n 6 "$f" | grep -E "^ANGLE|%s.*Vulkan|Vulkan .*%s|OpenGL ES [0-9]" | head -20 || true
+            echo "--- Google strings (first 25) ---"
+            strings -n 4 "$f" | grep -w "Google" | sort -u | head -25 || true
+            echo "--- Google Inc ---"
+            strings -n 4 "$f" | grep -F "Google Inc" | sort -u | head -10 || true
+            echo "--- SwiftShader strings (first 25) ---"
+            strings -n 6 "$f" | grep -i "swiftshader" | sort -u | head -25 || true
+          else echo "angle lib missing"; fi
+          echo "=== R7d pastel vendor strings ==="
+          p=/tmp/inv/hw/vulkan.pastel.so
+          if [ -f "$p" ]; then
+            strings -n 6 "$p" | grep -E "Google|Vendor|vendorID|0x5143|SwiftShader|Adapter|Device" | sort -u | head -40 || true
+          fi
+          echo "=== R2C DONE ==="
