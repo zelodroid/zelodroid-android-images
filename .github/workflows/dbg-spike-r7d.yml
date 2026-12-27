@@ -1,0 +1,67 @@
+name: Spike R7d ANGLE format string context
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:1734269fd01ea0e0888b8d57a4c9c624de8ec4dbcbe5f6f9e63d30ed29d7bd1b
+
+jobs:
+  r7d:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$IMG"
+
+      - name: R7d ANGLE context
+        run: |
+          set -euo pipefail
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/a && mkdir -p /tmp/a
+          docker cp "$cid":/vendor/lib64/egl/libGLESv2_angle.so /tmp/a/libGLESv2_angle.so
+          docker cp "$cid":/vendor/lib64/egl/libEGL_angle.so /tmp/a/libEGL_angle.so
+          docker cp "$cid":/vendor/lib64/hw/vulkan.pastel.so /tmp/a/vulkan.pastel.so
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          cd /tmp/a
+          echo "=== ANGLE ( offsets (libGLESv2_angle) ==="
+          strings -t x libGLESv2_angle.so | grep -n -E "ANGLE \(|ANGLE$|Vulkan %|Vulkan 1\.|OpenGL ES %|%s, Vulkan|%s \(%s" | head -20 || true
+          off=$(strings -t x libGLESv2_angle.so | awk '/ANGLE \(/ {print $1; exit}')
+          echo "ANGLE( offset = $off"
+          if [ -n "$off" ]; then
+            python3 -c "
+import sys
+off=int(sys.argv[1],16)
+data=open('libGLESv2_angle.so','rb').read()
+seg=data[max(0,off-320):off+480]
+for i,part in enumerate(seg.split(b'\x00')):
+    if part:
+        print(hex(max(0,off-320)+sum(len(x)+1 for x in seg.split(b'\x00')[:i])), part[:160])
+" "$off" || true
+          fi
+          echo "=== Google strings offsets ==="
+          strings -t x libGLESv2_angle.so | grep -E " Google|^ *[0-9a-f]+ Google|Google Inc" | head -12 || true
+          goff=$(strings -t x libGLESv2_angle.so | awk '$2=="Google" {print $1; exit}')
+          echo "plain Google offset = $goff"
+          if [ -n "$goff" ]; then
+            python3 -c "
+import sys
+off=int(sys.argv[1],16)
+data=open('libGLESv2_angle.so','rb').read()
+seg=data[max(0,off-96):off+160]
+pos=max(0,off-96)
+for part in seg.split(b'\x00'):
+    if part: print(hex(pos), part[:120])
+    pos+=len(part)+1
+" "$goff" || true
+          fi
+          echo "=== pastel SwiftShader contexts ==="
+          strings -t x vulkan.pastel.so | grep -E "SwiftShader|LLVM 10|Subzero|0x0000C0DE|Swiftshader Pastel" | head -20 || true
+          echo "=== libEGL_angle Google/SwiftShader ==="
+          strings -n 5 libEGL_angle.so | grep -i -E "google|swiftshader|angle" | sort -u | head -12 || true
+          echo "=== R7D DONE ==="
