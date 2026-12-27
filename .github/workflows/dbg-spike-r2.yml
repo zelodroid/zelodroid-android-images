@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           t0=$(date +%s)
-          curl -fsSL --proto '=https' "$TURL" -o /tmp/tpl.tar
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
           echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
           docker volume create dbgvol >/dev/null
           docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
