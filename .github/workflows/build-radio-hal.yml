@@ -68,7 +68,13 @@ jobs:
           mkdir -p syslib64 vendorlib64
           docker cp "$cid:/system/lib64/." syslib64/
           docker cp "$cid:/vendor/lib64/." vendorlib64/
+          mkdir -p apex_runtime apex_vndk
+          docker cp "$cid:/apex/com.android.runtime/lib64/." apex_runtime/ || true
+          docker cp "$cid:/apex/com.android.vndk.v34/lib64/." apex_vndk/ || true
+          cp -f --remove-destination -R apex_runtime/. syslib64/
+          cp -f --remove-destination -R apex_vndk/. syslib64/
           docker rm "$cid" >/dev/null
+          ls -la syslib64/libc++.so syslib64/libhidlbase.so | head
           ls syslib64 | grep -E "^lib(hidlbase|hwbinder|base|log|utils|cutils)" | head
           ls syslib64 | grep -i "c++" || true
           ls vendorlib64 | grep -i radio | head
