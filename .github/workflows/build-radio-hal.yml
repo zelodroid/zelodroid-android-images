@@ -91,7 +91,7 @@ jobs:
             out/android/hidl/base/1.0/types.cpp \
             out/android/hidl/manager/1.0/ServiceManagerAll.cpp \
             out/android/hidl/manager/1.0/ServiceNotificationAll.cpp \
-            -Iout -Iradio-mock \
+            -Iout -Iradio-mock -include libhidl/transport/InternalStatic.h \
             -Ilibhidl/base/include -Ilibhidl/transport/include -Ilibfmq/include -Ilibfmq/base \
             -Ilibhwbinder/include -Ilibbase/include -Ilogging/liblog/include \
             -Icore/libutils/include -Icore/libcutils/include -Icore/libsystem/include \
