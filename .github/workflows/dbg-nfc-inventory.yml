@@ -1,0 +1,46 @@
+name: NFC inventory (image v4)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de
+
+jobs:
+  inv:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: NFC HAL + NfcNci inventory
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$IMG"
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/inv && mkdir -p /tmp/inv
+          docker cp "$cid":/vendor/bin/hw /tmp/inv/hw 2>/dev/null || true
+          docker cp "$cid":/vendor/etc/init /tmp/inv/init 2>/dev/null || true
+          docker cp "$cid":/vendor/etc/vintf /tmp/inv/vintf 2>/dev/null || true
+          docker cp "$cid":/system/etc/permissions /tmp/inv/perms 2>/dev/null || true
+          docker cp "$cid":/system/priv-app /tmp/inv/priv-app 2>/dev/null || true
+          docker cp "$cid":/system/bin /tmp/inv/sysbin 2>/dev/null || true
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          echo "=== /vendor/bin/hw ==="
+          ls /tmp/inv/hw 2>/dev/null | head -40 || true
+          echo "=== init rc nfc ==="
+          ls /tmp/inv/init 2>/dev/null | grep -i -E "nfc|secure|hal" | head -20 || true
+          grep -l -i nfc /tmp/inv/init/*.rc 2>/dev/null | head -5 || true
+          echo "=== vintf nfc ==="
+          grep -r -i -l nfc /tmp/inv/vintf 2>/dev/null | head -8 || true
+          grep -r -i "nfc" /tmp/inv/vintf 2>/dev/null | head -8 || true
+          echo "=== permissions nfc ==="
+          ls /tmp/inv/perms 2>/dev/null | grep -i nfc | head -8 || true
+          cat /tmp/inv/perms/android.hardware.nfc.xml 2>/dev/null | head -10 || true
+          echo "=== NfcNci app ==="
+          ls /tmp/inv/priv-app 2>/dev/null | grep -i -E "nfc|Nfc" | head -5 || true
+          docker_cp_manifest() { :; }
+          echo "=== system/bin nfc ==="
+          ls /tmp/inv/sysbin 2>/dev/null | grep -i nfc | head -8 || true
+          echo "=== NFC INVENTORY DONE ==="
