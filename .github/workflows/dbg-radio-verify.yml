@@ -12,7 +12,7 @@ env:
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
   APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
   APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
-  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v6.tar.gz
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v7.tar.gz
 
 jobs:
   verify:
@@ -144,6 +144,9 @@ jobs:
           D 'cat /proc/self/attr/current; ls /system/etc/selinux/ | head -12; ls /vendor/etc/selinux/ 2>/dev/null | head -12'
           D 'grep -i radio /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -6; echo ---; grep -i radio /vendor/etc/selinux/vendor_hwservice_contexts 2>/dev/null | head -6'
           D 'grep -c "" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null; grep -i "IBase" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -3'
+          D 'ls -la /system/etc/vintf/manifest/ 2>&1 | head -12'
+          D 'cat /system/etc/vintf/manifest/zelodroid-radio.xml 2>&1 | head -8'
+          S "lshal --debug 2>/dev/null | grep -i radio | head -4"
           echo "--- vintf overlay ---"
           D 'ls -la /vendor/etc/vintf/ 2>&1 | head -14'
           D 'ls -la /vendor/etc/vintf/manifest/ 2>&1 | head -10'
