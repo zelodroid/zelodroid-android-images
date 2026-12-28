@@ -38,7 +38,8 @@ jobs:
           set -euo pipefail
           cd hal
           mkdir -p ../out
-          hidl-gen -o ../out -Lc++-headers -Lc++-sources -r android.hardware:hardware/interfaces -r android.hidl:system/libhidl/transport android.hardware.radio@1.0
+          hidl-gen -o ../out -Lc++-headers -r android.hardware:hardware/interfaces -r android.hidl:system/libhidl/transport android.hardware.radio@1.0
+          hidl-gen -o ../out -Lc++-sources -r android.hardware:hardware/interfaces -r android.hidl:system/libhidl/transport android.hardware.radio@1.0
           echo "=== generated ==="
           find ../out -type f | sort
       - uses: actions/upload-artifact@v4
