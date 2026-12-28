@@ -1,4 +1,4 @@
-name: Verify radio HAL mock (stage v4, golden-v4 + template v3)
+name: Verify radio HAL mock + YouTube libs (stage v9, golden-v4 + template v3)
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ env:
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
   APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
   APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
-  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v7.tar.gz
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v9.tar.gz
 
 jobs:
   verify:
@@ -37,6 +37,7 @@ jobs:
       - name: Stage C2 worker identity + boot
         run: |
           set -euo pipefail
+          mkdir -p audit
           t0=$(date +%s)
           curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
           echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
@@ -116,43 +117,64 @@ jobs:
           adb connect "$PORT" >/dev/null 2>&1 || true
           S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
           D() { timeout 40 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
-          sleep 15
+          sleep 10
           echo "=== RADIO MOCK DIAG ==="
-          echo "noril=$(S getprop ro.radio.noril)"
+          echo "noril=$(S getprop ro.radio.noril) debuggable=$(S getprop ro.debuggable)"
           echo "--- module dir ---"
           D 'ls -la /data/adb/modules/zelodroid_identity/ | head -20'
           echo "--- radio-mock.log ---"
-          D 'cat /data/adb/zelodroid/radio-mock.log 2>&1 | tail -20; echo "---"; logcat -d 2>/dev/null | grep -i "radio-mock" | tail -10'
-          echo "--- manual run ---"
-          D 'cd /data/adb/zelodroid 2>/dev/null; ZELO_RADIO_IMEI=359778720346020 ZELO_RADIO_MEID=A1000001234567 ZELO_RADIO_IMSI=310260977435636 ZELO_RADIO_MCC=310 ZELO_RADIO_MNC=260 ZELO_RADIO_OPERATOR=T-Mobile ZELO_RADIO_OPERATOR_SHORT=T-Mobile /data/adb/modules/zelodroid_identity/radio-mock slot1 > /data/adb/zelodroid/radio-mock-manual.log 2>&1 &
-          sleep 5
-          echo "manual_pid=$(pidof radio-mock)"
-          cat /data/adb/zelodroid/radio-mock-manual.log 2>&1 | head -20'
+          D 'cat /data/adb/zelodroid/radio-mock.log 2>&1 | tail -20'
+          echo "--- logcat radio-mock (adb) ---"
+          S "logcat -d -s radio-mock | tail -10"
           echo "--- ps ---"
-          S "ps -A | grep -iE 'radio|rild' | head -10"
-          echo "--- lshal radio ---"
-          S "lshal 2>/dev/null | grep -iE 'radio' | head -8"
+          S "ps -A | grep -iE 'radio-mock|rild|com.android.phone' | head -10"
+          echo "--- vendor vintf ---"
+          D 'ls -la /vendor/etc/vintf/manifest/ | grep -i zelodroid; cat /vendor/etc/vintf/manifest/zelodroid-radio.xml 2>&1 | head -12'
+          echo "--- hwservicemanager radio log ---"
+          S "logcat -d | grep -iE 'hwservicemanager.*radio|Cannot find entry android.hardware.radio|Registered android.hardware.radio' | tail -8"
+          echo "--- telephony poll ---"
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            st=$(S "dumpsys telephony.registry | grep -E 'mServiceState' | head -1")
+            echo "poll$i: $st" | cut -c1-200
+            echo "$st" | grep -q "OUT_OF_SERVICE" || break
+            sleep 5
+          done
           echo "--- telephony state ---"
           S "dumpsys telephony.registry | grep -iE 'mServiceState|mSignalStrength' | head -4"
           echo "--- imei ---"
-          S "service call iphonesubinfo 1 | head -6"
-          echo "--- avc/linker logcat ---"
-          S "logcat -d | grep -iE 'CANNOT LINK|avc:.*radio|avc:.*hwservice|registerAsService' | tail -15"
-          echo "--- hwservicemanager log ---"
-          S "logcat -d | grep -iE 'hwservicemanager|No match|Missing permissions' | tail -12"
-          echo "--- selinux contexts ---"
-          D 'cat /proc/self/attr/current; ls /system/etc/selinux/ | head -12; ls /vendor/etc/selinux/ 2>/dev/null | head -12'
-          D 'grep -i radio /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -6; echo ---; grep -i radio /vendor/etc/selinux/vendor_hwservice_contexts 2>/dev/null | head -6'
-          D 'grep -c "" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null; grep -i "IBase" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -3'
-          D 'ls -la /system/etc/vintf/manifest/ 2>&1 | head -12'
-          D 'cat /system/etc/vintf/manifest/zelodroid-radio.xml 2>&1 | head -8'
-          S "lshal --debug 2>/dev/null | grep -i radio | head -4"
-          echo "--- vintf overlay ---"
-          D 'ls -la /vendor/etc/vintf/ 2>&1 | head -14'
-          D 'ls -la /vendor/etc/vintf/manifest/ 2>&1 | head -10'
-          D 'cat /vendor/etc/vintf/manifest/zelodroid-radio.xml 2>&1 | head -8'
-          D 'grep -i zelodroid /proc/mounts | head -6; grep " /vendor " /proc/mounts | head -3'
+          S "service call iphonesubinfo 1 | head -8"
+          echo "--- phone log ---"
+          S "logcat -d | grep -iE 'radio-mock|RILJ|RadioProxy|registerAsService' | tail -15"
           echo "=== RADIO DIAG DONE ==="
+
+      - name: YouTube lib overlay verify
+        run: |
+          set +e
+          set +o pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
+          D() { timeout 40 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
+          echo "=== YOUTUBE DIAG ==="
+          echo "--- root layout ---"
+          D 'ls -la / | grep -E "product|vendor|system_ext"; readlink /product; grep -E " /product | /system/product " /proc/mounts | head -3'
+          echo "--- youtube dir ---"
+          D 'ls -la /system/product/app/YouTube/ 2>&1 | head -12'
+          D 'ls /system/product/app/YouTube/lib/arm64 2>/dev/null | wc -l; ls -la /system/product/app/YouTube/lib/arm64 2>&1 | head -6'
+          echo "--- package info ---"
+          S "dumpsys package com.google.android.youtube | grep -E 'codePath|nativeLibraryDir|primaryCpuAbi|versionName|resourcePath|legacyNativeLibraryDir' | head -10"
+          echo "--- launch ---"
+          S "am force-stop com.google.android.youtube; am start -W -n com.google.android.youtube/com.google.android.apps.youtube.app.honeycomb.Shell\$HomeActivity | head -12"
+          sleep 25
+          echo "--- after launch ---"
+          S "ps -A | grep -i youtube | head -5"
+          S "dumpsys activity activities | grep -iE 'topResumedActivity|mResumedActivity' | head -4"
+          S "logcat -d -b crash | tail -30"
+          S "logcat -d | grep -iE 'libelements|UnsatisfiedLink|dlopen failed|FATAL EXCEPTION' | tail -20"
+          echo "--- screencap ---"
+          timeout 25 adb -s "$PORT" exec-out screencap -p > audit/youtube-launch.png 2>/dev/null || true
+          ls -la audit/ | head
+          echo "=== YOUTUBE DIAG DONE ==="
 
       - name: Modules + nfc + wlan0 probe
         run: |
