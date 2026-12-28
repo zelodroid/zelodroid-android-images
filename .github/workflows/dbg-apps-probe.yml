@@ -14,7 +14,7 @@ env:
   APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
   STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v3.tar.gz
   INSURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/spike-apps-20261227/insurewise-1.2.apk
-  INSSHA: 9c080b346bccf00937b2049c148d7ed226535f10f9fc3cf46eb3ce15006a3b
+  INSSHA: 749c080b346bccf00937b2049c148d7ed226535f10f9fc3cf46eb3ce15006a3b
 
 jobs:
   verify:
@@ -145,6 +145,9 @@ jobs:
           echo "youtube_pid=$(S pidof com.google.android.youtube)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
           S "logcat -d -t 600 | grep -iE 'youtube|FATAL EXCEPTION|AndroidRuntime' | tail -14"
+          echo "--- youtube crash buffer ---"
+          S "logcat -d -b crash -t 120 | grep -iE 'youtube|FATAL|Process:' | tail -12"
+          S "logcat -d -t 600 | grep -iE 'ActivityManager.*youtube|ANR in|lowmemory|Process com.google.android.youtube' | tail -8"
           echo "=== BT STATE ==="
           S "cmd bluetooth_manager enable"
           sleep 4
