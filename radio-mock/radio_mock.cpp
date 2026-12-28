@@ -19,6 +19,9 @@
 #include <string>
 
 using namespace android::hardware::radio::V1_0;
+namespace V1_0 = android::hardware::radio::V1_0;
+namespace V1_1 = android::hardware::radio::V1_1;
+namespace V1_2 = android::hardware::radio::V1_2;
 using android::hardware::hidl_string;
 using android::hardware::hidl_vec;
 using android::hardware::Return;
