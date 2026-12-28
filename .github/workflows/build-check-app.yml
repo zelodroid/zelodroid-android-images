@@ -11,7 +11,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses SHA-256 object ids; actions/checkout cannot fetch it,
+      # so the sources are taken as the branch tarball.
+      - name: Fetch sources
+        run: |
+          set -euo pipefail
+          curl -sSL --retry 3 -o src.tar.gz "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/refs/heads/main"
+          tar -xzf src.tar.gz
+          ls -d */
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -25,12 +32,16 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build check app
-        working-directory: checkapp
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: |
+          set -euo pipefail
+          SRC=$(ls -d zelodroid-android-images-*/ | head -1)
+          cd "$SRC/checkapp"
+          gradle :app:assembleRelease --no-daemon --stacktrace
       - name: Collect APK
         run: |
           set -euo pipefail
-          APK=$(find checkapp/app/build/outputs/apk/release -name '*.apk' | head -1)
+          SRC=$(ls -d zelodroid-android-images-*/ | head -1)
+          APK=$(find "$SRC/checkapp/app/build/outputs/apk/release" -name '*.apk' | head -1)
           test -n "$APK"
           cp "$APK" zelodroid-check-0.6.0.apk
           sha256sum zelodroid-check-0.6.0.apk | tee zelodroid-check-0.6.0.apk.sha256
@@ -46,6 +57,7 @@ jobs:
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG=check-app-0.6.0
