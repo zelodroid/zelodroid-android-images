@@ -1,0 +1,46 @@
+name: HAL inventory (radio + wifi pieces in image v4)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de
+
+jobs:
+  inv:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: radio + wifi inventory
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$IMG"
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/inv && mkdir -p /tmp/inv
+          for d in system/framework system/lib64 vendor/lib64 vendor/bin vendor/etc/init system/etc/init system/apex apex system/priv-app system/app system/etc/permissions vendor/etc/permissions; do
+            n=$(echo "$d" | tr '/' '_')
+            docker cp "$cid":/$d /tmp/inv/$n 2>/dev/null || echo "cpfail $d"
+          done
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          echo "=== framework jars radio/telephony/wifi ==="
+          ls /tmp/inv/system_framework 2>/dev/null | grep -i -E "radio|telephony|wifi|hardware" | head -30 || true
+          echo "=== apex wifi ==="
+          ls /tmp/inv/apex /tmp/inv/system_apex 2>/dev/null | grep -i -E "wifi|radio|telephony" | head -10 || true
+          echo "=== system/lib64 wifi|radio|supplicant ==="
+          ls /tmp/inv/system_lib64 2>/dev/null | grep -i -E "wifi|radio|supplicant|telephony" | head -20 || true
+          echo "=== vendor/lib64 wifi|radio|ril ==="
+          ls /tmp/inv/vendor_lib64 2>/dev/null | grep -i -E "wifi|radio|ril" | head -20 || true
+          echo "=== vendor/bin wifi|wpa|hostapd ==="
+          ls /tmp/inv/vendor_bin 2>/dev/null | grep -i -E "wifi|wpa|hostapd|supplicant" | head -10 || true
+          echo "=== init scripts wifi ==="
+          ls /tmp/inv/vendor_etc_init /tmp/inv/system_etc_init 2>/dev/null | grep -i -E "wifi|wpa|supplicant|radio|ril" | head -20 || true
+          echo "=== permissions wifi/radio/telephony ==="
+          ls /tmp/inv/system_etc_permissions /tmp/inv/vendor_etc_permissions 2>/dev/null | grep -i -E "wifi|radio|telephony|nfc" | head -20 || true
+          echo "=== priv-app wifi/phone ==="
+          ls /tmp/inv/system_priv_app /tmp/inv/system_app 2>/dev/null | grep -i -E "wifi|phone|tele|providers|service" | head -20 || true
+          echo "=== vintf fragments inside jars? (Inet) ==="
+          for j in $(ls /tmp/inv/system_framework 2>/dev/null | grep -i -E "radio|wifi|telephony"); do echo "-- $j"; unzip -l "/tmp/inv/system_framework/$j" 2>/dev/null | grep -i -E "aidl|IRadio|IWifi|service" | head -8 || true; done
+          echo "=== HAL INVENTORY DONE ==="
