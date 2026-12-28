@@ -121,20 +121,25 @@ jobs:
           echo "=== NETWORK ==="
           S dumpsys connectivity | grep -E "Active default network|NetworkAgentInfo" | head -6
           S ping -c 2 -W 3 8.8.8.8 | tail -3
+          echo "=== SETUP STATE ==="
+          S "settings get global device_provisioned"
+          S "settings get secure user_setup_complete"
+          S "settings get secure user_setup_personalization_state"
+          S "pm list packages -d | head -8"
           echo "=== CHROME ==="
           S am force-stop com.android.chrome
-          D 'am start -W -n com.android.chrome/com.google.android.apps.chrome.Main' | head -6
+          D 'am start -W -n com.android.chrome/com.google.android.apps.chrome.Main' | head -6 || true
           sleep 12
           echo "chrome_pid=$(S pidof com.android.chrome)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
           S logcat -d -t 600 | grep -iE "chrom|FATAL EXCEPTION|AndroidRuntime" | tail -18
           echo "=== CHROME WEB ==="
-          D 'am start -a android.intent.action.VIEW -d https://example.com com.android.chrome' | head -3
+          D 'am start -a android.intent.action.VIEW -d https://example.com com.android.chrome' | head -3 || true
           sleep 10
           S logcat -d -t 250 | grep -iE "net_error|ERR_|chromium" | tail -10
           echo "=== YOUTUBE ==="
           S am force-stop com.google.android.youtube
-          D 'am start -W -n com.google.android.youtube/.app.honeycomb.Shell\$HomeActivity' | head -6
+          D 'am start -W -n com.google.android.youtube/.app.honeycomb.Shell\$HomeActivity' | head -6 || true
           sleep 12
           echo "youtube_pid=$(S pidof com.google.android.youtube)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
@@ -144,7 +149,7 @@ jobs:
           echo "$INSSHA  /tmp/ins.apk" | sha256sum --check -
           adb -s "$PORT" install -r -g /tmp/ins.apk 2>&1 | tail -1
           S am force-stop com.insurewise
-          D 'am start -W -n com.insurewise/com.insurewise.MainActivity' | head -6
+          D 'am start -W -n com.insurewise/com.insurewise.MainActivity' | head -6 || true
           sleep 25
           echo "insurewise_pid=$(S pidof com.insurewise)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
