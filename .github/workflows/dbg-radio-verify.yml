@@ -12,7 +12,7 @@ env:
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
   APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
   APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
-  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v9.tar.gz
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v10.tar.gz
 
 jobs:
   verify:
@@ -143,8 +143,10 @@ jobs:
           S "dumpsys telephony.registry | grep -iE 'mServiceState|mSignalStrength' | head -4"
           echo "--- imei ---"
           S "service call iphonesubinfo 1 | head -8"
+          echo "--- crash tail ---"
+          S "logcat -d -b crash | grep -E 'FATAL EXCEPTION|Process: ' | tail -6"
           echo "--- phone log ---"
-          S "logcat -d | grep -iE 'radio-mock|RILJ|RadioProxy|registerAsService' | tail -15"
+          S "logcat -d -t 20000 | grep -iE 'radio-mock|Registered android.hardware.radio|RILJ|RadioProxy|setResponseFunctions' | tail -20"
           echo "=== RADIO DIAG DONE ==="
 
       - name: YouTube lib overlay verify
@@ -164,7 +166,7 @@ jobs:
           echo "--- package info ---"
           S "dumpsys package com.google.android.youtube | grep -E 'codePath|nativeLibraryDir|primaryCpuAbi|versionName|resourcePath|legacyNativeLibraryDir' | head -10"
           echo "--- launch ---"
-          S "am force-stop com.google.android.youtube; am start -W -n com.google.android.youtube/com.google.android.apps.youtube.app.honeycomb.Shell\$HomeActivity | head -12"
+          S "am force-stop com.google.android.youtube; am start -W -n 'com.google.android.youtube/com.google.android.apps.youtube.app.honeycomb.Shell\$HomeActivity' | head -12"
           sleep 25
           echo "--- after launch ---"
           S "ps -A | grep -i youtube | head -5"
