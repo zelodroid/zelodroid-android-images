@@ -96,7 +96,7 @@ jobs:
             -Ilibhwbinder/include -Ilibbase/include -Ilogging/liblog/include \
             -Icore/libutils/include -Icore/libcutils/include -Icore/libsystem/include \
             -Lsyslib64 -Lvendorlib64 \
-            -lhidlbase -lhwbinder -lbase -llog -lutils -lcutils -l:android.hardware.radio@1.0.so
+            -lhidlbase -lbase -llog -lutils -lcutils -l:android.hardware.radio@1.0.so
           ls -la radio-mock.bin
           sha256sum radio-mock.bin
       - uses: actions/upload-artifact@v4
