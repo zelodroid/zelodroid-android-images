@@ -138,6 +138,12 @@ jobs:
           S "service call iphonesubinfo 1 | head -6"
           echo "--- avc/linker logcat ---"
           S "logcat -d | grep -iE 'CANNOT LINK|avc:.*radio|avc:.*hwservice|registerAsService' | tail -15"
+          echo "--- hwservicemanager log ---"
+          S "logcat -d | grep -iE 'hwservicemanager|No match|Missing permissions' | tail -12"
+          echo "--- selinux contexts ---"
+          D 'cat /proc/self/attr/current; ls /system/etc/selinux/ | head -12; ls /vendor/etc/selinux/ 2>/dev/null | head -12'
+          D 'grep -i radio /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -6; echo ---; grep -i radio /vendor/etc/selinux/vendor_hwservice_contexts 2>/dev/null | head -6'
+          D 'grep -c "" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null; grep -i "IBase" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -3'
           echo "=== RADIO DIAG DONE ==="
 
       - name: Modules + nfc + wlan0 probe
