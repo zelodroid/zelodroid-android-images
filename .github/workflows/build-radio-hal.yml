@@ -74,24 +74,8 @@ jobs:
       - name: Generate stubs
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-import re
-implemented = {
- 'setResponseFunctions','getIccCardStatus','getImsiForApp','getCurrentCalls','getSignalStrength',
- 'getVoiceRegistrationState','getDataRegistrationState','getOperator','getDeviceIdentity',
- 'getBasebandVersion','setRadioPower','getNetworkSelectionMode','getPreferredNetworkType',
- 'getDataCallList','getRadioCapability',
-}
-src = open('out/android/hardware/radio/1.0/IRadio.h').read()
-stubs = []
-for m in re.finditer(r'virtual ::android::hardware::Return<void> (\w+)\((.*?)\) = 0;', src):
-    name = m.group(1)
-    if name in implemented:
-        continue
-    stubs.append('    ::android::hardware::Return<void> %s(%s) override { return ::android::hardware::Void(); }' % (name, m.group(2)))
-open('radio-mock/stubs.inc', 'w').write('\n'.join(stubs) + '\n')
-print('stubs:', len(stubs))
-PY
+          echo "aW1wb3J0IHJlCmltcGxlbWVudGVkID0gewogJ3NldFJlc3BvbnNlRnVuY3Rpb25zJywnZ2V0SWNjQ2FyZFN0YXR1cycsJ2dldEltc2lGb3JBcHAnLCdnZXRDdXJyZW50Q2FsbHMnLCdnZXRTaWduYWxTdHJlbmd0aCcsCiAnZ2V0Vm9pY2VSZWdpc3RyYXRpb25TdGF0ZScsJ2dldERhdGFSZWdpc3RyYXRpb25TdGF0ZScsJ2dldE9wZXJhdG9yJywnZ2V0RGV2aWNlSWRlbnRpdHknLAogJ2dldEJhc2ViYW5kVmVyc2lvbicsJ3NldFJhZGlvUG93ZXInLCdnZXROZXR3b3JrU2VsZWN0aW9uTW9kZScsJ2dldFByZWZlcnJlZE5ldHdvcmtUeXBlJywKICdnZXREYXRhQ2FsbExpc3QnLCdnZXRSYWRpb0NhcGFiaWxpdHknLAp9CnNyYyA9IG9wZW4oJ291dC9hbmRyb2lkL2hhcmR3YXJlL3JhZGlvLzEuMC9JUmFkaW8uaCcpLnJlYWQoKQpzdHVicyA9IFtdCmZvciBtIGluIHJlLmZpbmRpdGVyKHIndmlydHVhbCA6OmFuZHJvaWQ6OmhhcmR3YXJlOjpSZXR1cm48dm9pZD4gKFx3KylcKCguKj8pXCkgPSAwOycsIHNyYyk6CiAgICBuYW1lID0gbS5ncm91cCgxKQogICAgaWYgbmFtZSBpbiBpbXBsZW1lbnRlZDoKICAgICAgICBjb250aW51ZQogICAgc3R1YnMuYXBwZW5kKCcgICAgOjphbmRyb2lkOjpoYXJkd2FyZTo6UmV0dXJuPHZvaWQ+ICVzKCVzKSBvdmVycmlkZSB7IHJldHVybiA6OmFuZHJvaWQ6OmhhcmR3YXJlOjpWb2lkKCk7IH0nICUgKG5hbWUsIG0uZ3JvdXAoMikpKQpvcGVuKCdyYWRpby1tb2NrL3N0dWJzLmluYycsICd3Jykud3JpdGUoJ1xuJy5qb2luKHN0dWJzKSArICdcbicpCnByaW50KCdzdHViczonLCBsZW4oc3R1YnMpKQo=" | base64 -d > gen_stubs.py
+          python3 gen_stubs.py
       - name: Compile radio mock
         run: |
           set -euo pipefail
