@@ -1,0 +1,53 @@
+name: Build ZeloDroid Check app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build check app
+        working-directory: checkapp
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          APK=$(find checkapp/app/build/outputs/apk/release -name '*.apk' | head -1)
+          test -n "$APK"
+          cp "$APK" zelodroid-check-0.6.0.apk
+          sha256sum zelodroid-check-0.6.0.apk | tee zelodroid-check-0.6.0.apk.sha256
+          ls -la zelodroid-check-0.6.0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging zelodroid-check-0.6.0.apk | head -8 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zelodroid-check-apk
+          path: |
+            zelodroid-check-0.6.0.apk
+            zelodroid-check-0.6.0.apk.sha256
+          retention-days: 14
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=check-app-0.6.0
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "ZeloDroid Check 0.6.0" --notes "ZeloDroid Check 0.6.0 (testing only): phone identity, apps set, GMS and the three detection suites (detect 27 + strongdetect 36 + adsprobe 18). Install on a test device only." --prerelease
+          gh release upload "$TAG" zelodroid-check-0.6.0.apk zelodroid-check-0.6.0.apk.sha256 --clobber
