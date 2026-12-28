@@ -1,0 +1,178 @@
+name: Radio/telephony probe (0.6.0 stack)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
+  TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
+  APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
+  APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7.tar.gz
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep (image, gateway, binder slot, lab)
+        run: |
+          set -euo pipefail
+          mkdir -p dbg/gateway
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq >/dev/null
+          docker pull --quiet "$IMG"
+          docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
+          printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
+
+      - name: Stage C2 worker identity + boot
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          docker volume create dbgvol >/dev/null
+          docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
+            sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
+          rm -f /tmp/tpl.tar
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 "$STAGEURL" -o /tmp/stage.tar.gz
+          rm -rf /tmp/stage && mkdir -p /tmp/stage && tar -xzf /tmp/stage.tar.gz -C /tmp/stage
+          docker run --rm --network none -v dbgvol:/data -v /tmp/stage:/stage:ro ubuntu:24.04 sh -ec 'set -e
+          mkdir -p /data/adb/modules /data/adb/zelodroid /data/adb/zelosensor
+          rm -rf /data/adb/modules/zelodroid_identity
+          cp -a /stage/module /data/adb/modules/zelodroid_identity
+          rm -f /data/adb/modules/zelodroid_identity/proxy.conf
+          for d in playintegrityfix playintegrityfork; do mkdir -p /data/adb/modules/$d; cp /stage/pif/custom.pif.prop /data/adb/modules/$d/custom.pif.prop; done
+          cp /stage/sensors.json /data/adb/zelosensor/config.json
+          cp /stage/location.conf /data/adb/zelodroid/location.conf
+          cp /stage/sms.conf /data/adb/zelodroid/sms.conf
+          mkdir -p /data/adb/modules/devicespooflab/config
+          touch /data/adb/modules/devicespooflab/config/boot_guard_off
+          rm -rf /data/adb/modules/zelodroid_selinux /data/adb/modules/zelodroid_telephony /data/adb/modules/zelodroid_nfc
+          cp -a /stage/selinux-module /data/adb/modules/zelodroid_selinux
+          cp -a /stage/telephony-module /data/adb/modules/zelodroid_telephony
+          cp -a /stage/nfc-module /data/adb/modules/zelodroid_nfc
+          chmod 0755 /data/adb/modules/zelodroid_identity/*.sh /data/adb/modules/zelodroid_selinux/*.sh /data/adb/modules/zelodroid_selinux/system/bin/getenforce
+          chmod 0644 /data/adb/modules/zelodroid_identity/module.prop /data/adb/modules/zelodroid_identity/system.prop /data/adb/modules/zelodroid_identity/kernel-version /data/adb/modules/zelodroid_identity/kernel-release
+          rm -f /data/adb/zelodroid/identity.applied
+          echo identity-staged'
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys'
+          PID_=11111111-1111-4111-8111-111111111111
+          docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
+            --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
+            -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
+            zelodroid-provider-gateway:session >/dev/null
+          docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
+            --cpus 4 --memory 6g --network none \
+            -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
+            -v /var/lib/fleet/binderfs/1/binder:/dev/binder \
+            -v /var/lib/fleet/binderfs/1/hwbinder:/dev/hwbinder \
+            -v /var/lib/fleet/binderfs/1/vndbinder:/dev/vndbinder \
+            "$IMG" androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_fps=30 androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.1.1 \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 >/dev/null
+          GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH"
+          adb kill-server >/dev/null 2>&1 || true
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "gateway port=$PORT"
+          ok=0
+          for i in $(seq 1 30); do
+            timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+            echo "t=$(( i * 5 ))s adb=[$a]"
+            [ "$a" = "1" ] && { ok=1; break; }
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "BOOT FAILED"; exit 1; fi
+          echo "boot completed at $(( $(date +%s) - t0 ))s"
+          sleep 15
+          for i in 1 2 3 4 5 6 7 8; do
+            ap=$(docker exec p1 /system/bin/sh -c 'cat /data/adb/zelodroid/identity.applied 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
+            echo "identity.applied=[$ap]"
+            [ -n "$ap" ] && break
+            sleep 5
+          done
+          echo "model=[$(timeout 6 adb -s "$PORT" shell getprop ro.product.model | tr -d '\r')]"
+
+      - name: Radio + telephony probe
+        run: |
+          set -euo pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          echo "=== radio/telephony props ==="
+          docker exec p1 /system/bin/sh -c 'getprop | grep -i -E "radio|telephony|gsm|ril" | head -30' 2>&1 | tr -d '\r' || true
+          echo "=== service list radio/phone ==="
+          docker exec p1 /system/bin/sh -c 'service list 2>&1 | grep -i -E "radio|phone|telephony|isms" | head -12' 2>&1 | tr -d '\r' || true
+          echo "=== processes phone/rild ==="
+          docker exec p1 /system/bin/sh -c 'ps -A 2>/dev/null | grep -i -E "phone|rild|radio" | head -12' 2>&1 | tr -d '\r' || true
+          echo "=== telephony.registry ==="
+          docker exec p1 /system/bin/sh -c 'dumpsys telephony.registry 2>&1 | head -45' 2>&1 | tr -d '\r' || true
+          echo "=== logcat radio/telephony (tail) ==="
+          docker exec p1 /system/bin/sh -c 'logcat -d 2>/dev/null | grep -i -E "RIL|RadioInterface|RadioService|getService|android.hardware.radio|telephony" | grep -i -E "radio|ril|hal|service|fail|error|unable|not found" | tail -45' 2>&1 | tr -d '\r' || true
+          echo "=== RADIO PROBE DONE ==="
+
+      - name: Run ZeloDroid Check app
+        run: |
+          set -euo pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "$APKURL" -o /tmp/check.apk
+          echo "$APKSHA  /tmp/check.apk" | sha256sum --check -
+          adb -s "$PORT" install -r -g /tmp/check.apk 2>&1 | tail -2
+          mkdir -p reports
+          run_check() {
+            adb -s "$PORT" shell am force-stop com.zelodroid.check >/dev/null 2>&1 || true
+            docker exec p1 /system/bin/sh -c 'rm -f /data/user/0/com.zelodroid.check/files/check-report.json' 2>/dev/null || true
+            adb -s "$PORT" shell am start -n com.zelodroid.check/.MainActivity 2>&1 | tr -d '\r' || true
+            for i in $(seq 1 60); do docker exec p1 test -f /data/user/0/com.zelodroid.check/files/check-report.json 2>/dev/null && break; sleep 2; done
+            docker exec p1 /system/bin/sh -c 'cat /data/user/0/com.zelodroid.check/files/check-report.json 2>/dev/null' > "$1" || true
+          }
+          run_check reports/check-report.json
+          if [ ! -s reports/check-report.json ]; then
+            echo "NO REPORT - logcat:"
+            adb -s "$PORT" logcat -d -s ZeloCheck:V 2>&1 | tail -20 || true
+            adb -s "$PORT" logcat -d 2>&1 | grep -i -E "zelodroid.check|checkprobe" | tail -20 || true
+            exit 1
+          fi
+          echo "=== CHECK SUMMARY ==="
+          jq -c '.summary' reports/check-report.json
+          echo "=== DEVICE ==="
+          jq -c '.device' reports/check-report.json
+          echo "=== NETWORK ==="
+          jq -c '.network' reports/check-report.json
+          echo "=== GPU ==="
+          jq -c '.gpu' reports/check-report.json
+          echo "=== GMS ==="
+          jq -c '.gms' reports/check-report.json
+          echo "=== APPS ==="
+          jq -r '"system " + (.apps.system.installed|tostring) + "/" + (.apps.system.total|tostring) + " google " + (.apps.google.installed|tostring) + "/" + (.apps.google.total|tostring) + " packages " + (.apps.packages_installed|tostring)' reports/check-report.json
+          jq -r '.apps.system.apps[] | select(.installed|not) | "MISSING system " + .name' reports/check-report.json
+          jq -r '.apps.google.apps[] | select(.installed|not) | "MISSING google " + .name' reports/check-report.json
+          echo "=== SUITES ==="
+          jq -r '.detect | "detect total " + (.total|tostring) + " flagged " + (.flagged|tostring)' reports/check-report.json
+          jq -r '.strongdetect | "strongdetect total " + (.total|tostring) + " flagged " + (.flagged|tostring) + " high " + (.high|tostring) + " medium " + (.medium|tostring) + " low " + (.low|tostring)' reports/check-report.json
+          jq -r '.adsprobe | "adsprobe total " + (.total|tostring) + " flagged " + (.flagged|tostring) + " high " + (.high|tostring) + " medium " + (.medium|tostring) + " low " + (.low|tostring)' reports/check-report.json
+          echo "=== FLAGGED ==="
+          for s in detect strongdetect adsprobe; do
+            jq -r --arg s "$s" '.[$s].checks[] | select(.flagged) | ($s + " | " + .id + " | " + (.verdict // "?") + " | " + .detail)' reports/check-report.json
+          done
+          echo "=== FLAGGED IDS ==="
+          jq -r '[.detect.checks[] | select(.flagged) | .id] | join(",")' reports/check-report.json
+          jq -r '[.strongdetect.checks[] | select(.flagged) | .id] | join(",")' reports/check-report.json
+          jq -r '[.adsprobe.checks[] | select(.flagged) | .id] | join(",")' reports/check-report.json
+          echo "=== CHECK DONE ==="
+
