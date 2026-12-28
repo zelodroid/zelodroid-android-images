@@ -48,11 +48,11 @@ jobs:
           mkdir -p radio-mock
           curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/radio-mock/radio_mock.cpp" -o radio-mock/radio_mock.cpp
           wc -l radio-mock/radio_mock.cpp
-          for r in libhidl libhwbinder libbase logging; do
-            git clone -q --depth 1 -b android14-release "https://github.com/aosp-mirror/platform_system_$r" "$r"
+          for r in libhidl libhwbinder libbase logging core; do
+            mkdir -p "$r"
+            curl -fsSL "https://android.googlesource.com/platform/system/$r/+archive/refs/heads/android14-release.tar.gz" | tar -xz -C "$r"
           done
-          git clone -q --depth 1 -b android14-release "https://github.com/aosp-mirror/platform_system_core" core
-          echo headers-cloned
+          echo headers-fetched
       - name: Download NDK
         run: |
           set -euo pipefail
