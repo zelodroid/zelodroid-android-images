@@ -1,4 +1,4 @@
-name: Build radio HAL mock (hidl-gen headers)
+name: Build radio HAL mock (hidl-gen headers + compile)
 
 on:
   workflow_dispatch:
@@ -9,15 +9,14 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - name: Install hidl-gen
+      - name: Install tools
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq hidl-gen
-          hidl-gen --version || true
-          which hidl-gen
+          sudo apt-get install -y -qq hidl-gen curl unzip python3 git >/dev/null
+          hidl-gen --version 2>&1 | head -1 || true
       - name: Fetch radio 1.0 HAL sources
         run: |
           set -euo pipefail
@@ -42,11 +41,85 @@ jobs:
             hidl-gen -o ../out -Lc++-headers -r android.hardware:hardware/interfaces -r android.hidl:system/libhidl/transport $pkg
             hidl-gen -o ../out -Lc++-sources -r android.hardware:hardware/interfaces -r android.hidl:system/libhidl/transport $pkg
           done
-          echo "=== generated ==="
-          find ../out -type f | sort
+          echo "generated: $(find ../out -type f | wc -l) files"
+      - name: Fetch mock source and AOSP support headers
+        run: |
+          set -euo pipefail
+          mkdir -p radio-mock
+          curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/radio-mock/radio_mock.cpp" -o radio-mock/radio_mock.cpp
+          wc -l radio-mock/radio_mock.cpp
+          for r in libhidl libhwbinder libbase logging; do
+            git clone -q --depth 1 -b android14-release "https://github.com/aosp-mirror/platform_system_$r" "$r"
+          done
+          git clone -q --depth 1 -b android14-release "https://github.com/aosp-mirror/platform_system_core" core
+          echo headers-cloned
+      - name: Download NDK
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip || curl -fsSL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          unzip -q ndk.zip -d ndk
+          ls ndk
+      - name: Extract device libraries
+        run: |
+          set -euo pipefail
+          img="ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de"
+          docker pull --quiet "$img"
+          cid=$(docker create "$img")
+          mkdir -p syslib64 vendorlib64
+          docker cp "$cid:/system/lib64/." syslib64/
+          docker cp "$cid:/vendor/lib64/." vendorlib64/
+          docker rm "$cid" >/dev/null
+          ls syslib64 | grep -E "^lib(hidlbase|hwbinder|base|log|utils|cutils)" | head
+          ls vendorlib64 | grep -i radio | head
+      - name: Generate stubs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+import re
+implemented = {
+ 'setResponseFunctions','getIccCardStatus','getImsiForApp','getCurrentCalls','getSignalStrength',
+ 'getVoiceRegistrationState','getDataRegistrationState','getOperator','getDeviceIdentity',
+ 'getBasebandVersion','setRadioPower','getNetworkSelectionMode','getPreferredNetworkType',
+ 'getDataCallList','getRadioCapability',
+}
+src = open('out/android/hardware/radio/1.0/IRadio.h').read()
+stubs = []
+for m in re.finditer(r'virtual ::android::hardware::Return<void> (\w+)\((.*?)\) = 0;', src):
+    name = m.group(1)
+    if name in implemented:
+        continue
+    stubs.append('    ::android::hardware::Return<void> %s(%s) override { return ::android::hardware::Void(); }' % (name, m.group(2)))
+open('radio-mock/stubs.inc', 'w').write('\n'.join(stubs) + '\n')
+print('stubs:', len(stubs))
+PY
+      - name: Compile radio mock
+        run: |
+          set -euo pipefail
+          NDK=$(ls -d $PWD/ndk/android-ndk-*)
+          CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++
+          $CXX -std=c++17 -O2 -fPIE -pie -o radio-mock.bin \
+            radio-mock/radio_mock.cpp \
+            out/android/hardware/radio/1.0/types.cpp \
+            out/android/hardware/radio/1.0/RadioAll.cpp \
+            out/android/hardware/radio/1.0/RadioResponseAll.cpp \
+            out/android/hardware/radio/1.0/RadioIndicationAll.cpp \
+            out/android/hidl/base/1.0/BaseAll.cpp \
+            out/android/hidl/base/1.0/types.cpp \
+            out/android/hidl/manager/1.0/ServiceManagerAll.cpp \
+            out/android/hidl/manager/1.0/ServiceNotificationAll.cpp \
+            -Iout -Iradio-mock \
+            -Ilibhidl/base/include -Ilibhidl/transport/include \
+            -Ilibhwbinder/include -Ilibbase/include -Ilogging/liblog/include \
+            -Icore/libutils/include -Icore/libcutils/include -Icore/libsystem/include \
+            -Lsyslib64 -Lvendorlib64 \
+            -lhidlbase -lhwbinder -lbase -llog -lutils -lcutils -l:android.hardware.radio@1.0.so
+          ls -la radio-mock.bin
+          sha256sum radio-mock.bin
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: radio-hal-gen
-          path: out/
+          name: radio-mock-bin
+          path: |
+            radio-mock.bin
+            radio-mock/stubs.inc
           retention-days: 7
