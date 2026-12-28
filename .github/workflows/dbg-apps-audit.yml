@@ -113,7 +113,7 @@ jobs:
           set -euo pipefail
           PORT=$(docker port g1 5555/tcp | head -1)
           adb connect "$PORT" >/dev/null 2>&1 || true
-          S() { timeout 25 adb -s "$PORT" shell "$@" 2>&1 | tr -d '\r' || true; }
+          S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
           mkdir -p audit
           echo "model=$(S getprop ro.product.model)"
           S pm list packages -3 | sed 's/^package://' | sort > audit/packages-3p.txt
@@ -133,12 +133,12 @@ jobs:
           while IFS= read -r comp; do
             pkg="${comp%%/*}"
             S am force-stop "$pkg" >/dev/null 2>&1 || true
-            timeout 10 adb -s "$PORT" logcat -b crash -c >/dev/null 2>&1 || true
+            timeout 10 adb -s "$PORT" logcat -b crash -c < /dev/null >/dev/null 2>&1 || true
             out=$(S am start -W -n "$comp")
             status=$(printf '%s\n' "$out" | grep -E "Status:|Error:" | head -1 || true)
             sleep 4
             top=$(S dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -1 || true)
-            crash=$(timeout 10 adb -s "$PORT" logcat -d -b crash -t 80 2>/dev/null | tr -d '\r' | grep -E "FATAL EXCEPTION|Process: |Caused by:|ANR in" | head -4 | tr '\n' ' ' | cut -c1-240 || true)
+            crash=$(timeout 10 adb -s "$PORT" logcat -d -b crash -t 80 < /dev/null 2>/dev/null | tr -d '\r' | grep -E "FATAL EXCEPTION|Process: |Caused by:|ANR in" | head -4 | tr '\n' ' ' | cut -c1-240 || true)
             echo "$comp | $status | top=[$top] | crash=[$crash]" >> audit/launch-test.txt
             echo "LAUNCHED $comp | $status | crash=[$crash]" | cut -c1-300
           done < audit/components.txt
