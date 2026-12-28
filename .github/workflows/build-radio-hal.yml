@@ -48,7 +48,7 @@ jobs:
           mkdir -p radio-mock
           curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/radio-mock/radio_mock.cpp" -o radio-mock/radio_mock.cpp
           wc -l radio-mock/radio_mock.cpp
-          for r in libhidl libhwbinder libbase logging core; do
+          for r in libhidl libhwbinder libbase logging core libfmq; do
             mkdir -p "$r"
             curl -fsSL "https://android.googlesource.com/platform/system/$r/+archive/refs/heads/android14-release.tar.gz" | tar -xz -C "$r"
           done
@@ -92,7 +92,7 @@ jobs:
             out/android/hidl/manager/1.0/ServiceManagerAll.cpp \
             out/android/hidl/manager/1.0/ServiceNotificationAll.cpp \
             -Iout -Iradio-mock \
-            -Ilibhidl/base/include -Ilibhidl/transport/include \
+            -Ilibhidl/base/include -Ilibhidl/transport/include -Ilibfmq/include \
             -Ilibhwbinder/include -Ilibbase/include -Ilogging/liblog/include \
             -Icore/libutils/include -Icore/libcutils/include -Icore/libsystem/include \
             -Lsyslib64 -Lvendorlib64 \
