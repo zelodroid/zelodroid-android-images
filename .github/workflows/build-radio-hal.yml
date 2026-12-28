@@ -48,9 +48,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p radio-mock
-          curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/radio-mock/radio_mock.cpp" -o radio-mock/radio_mock.cpp
-          curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/radio-mock/gen_stubs.py" -o radio-mock/gen_stubs.py
+          api="https://api.github.com/repos/zelodroid/zelodroid-android-images/contents"
+          for f in radio_mock.cpp gen_stubs.py; do
+            curl -fsSL -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" "$api/radio-mock/$f?ref=main" -o "radio-mock/$f"
+          done
           wc -l radio-mock/radio_mock.cpp radio-mock/gen_stubs.py
+          grep -c "namespace V1_2" radio-mock/radio_mock.cpp
           for r in libhidl libhwbinder libbase logging core libfmq; do
             mkdir -p "$r"
             curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "https://android.googlesource.com/platform/system/$r/+archive/refs/heads/android14-release.tar.gz" | tar -xz -C "$r"
