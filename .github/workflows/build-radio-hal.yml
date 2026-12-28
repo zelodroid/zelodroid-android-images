@@ -50,7 +50,7 @@ jobs:
           wc -l radio-mock/radio_mock.cpp
           for r in libhidl libhwbinder libbase logging core libfmq; do
             mkdir -p "$r"
-            curl -fsSL "https://android.googlesource.com/platform/system/$r/+archive/refs/heads/android14-release.tar.gz" | tar -xz -C "$r"
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "https://android.googlesource.com/platform/system/$r/+archive/refs/heads/android14-release.tar.gz" | tar -xz -C "$r"
           done
           echo headers-fetched
       - name: Download NDK
