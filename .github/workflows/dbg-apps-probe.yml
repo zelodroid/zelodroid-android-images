@@ -112,38 +112,49 @@ jobs:
 
       - name: Network, Chrome, YouTube and ads probe
         run: |
-          set -euo pipefail
+          set -uo pipefail
           PORT=$(docker port g1 5555/tcp | head -1)
           adb connect "$PORT" >/dev/null 2>&1 || true
           S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
           D() { timeout 30 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
           mkdir -p audit
-          echo "=== NETWORK ==="
-          S dumpsys connectivity | grep -E "Active default network|NetworkAgentInfo" | head -6
-          S ping -c 2 -W 3 8.8.8.8 | tail -3
           echo "=== SETUP STATE ==="
           S "settings get global device_provisioned"
           S "settings get secure user_setup_complete"
-          S "settings get secure user_setup_personalization_state"
-          S "pm list packages -d | head -8"
           echo "=== CHROME ==="
           S am force-stop com.android.chrome
           D 'am start -W -n com.android.chrome/com.google.android.apps.chrome.Main' | head -6 || true
           sleep 12
           echo "chrome_pid=$(S pidof com.android.chrome)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
-          S logcat -d -t 600 | grep -iE "chrom|FATAL EXCEPTION|AndroidRuntime" | tail -18
           echo "=== CHROME WEB ==="
           D 'am start -a android.intent.action.VIEW -d https://example.com com.android.chrome' | head -3 || true
           sleep 10
-          S logcat -d -t 250 | grep -iE "net_error|ERR_|chromium" | tail -10
+          S "logcat -d -t 300 | grep -iE 'net_error|ERR_|chromium' | tail -8"
+          echo "=== PROVISION FIX TEST ==="
+          D 'settings put global device_provisioned 1; settings put secure user_setup_complete 1; settings get global device_provisioned; settings get secure user_setup_complete'
+          S am force-stop com.android.chrome
+          S "logcat -c"
+          D 'am start -W -n com.android.chrome/com.google.android.apps.chrome.Main' | head -4 || true
+          sleep 8
+          echo "setup_not_complete_lines=$(S "logcat -d | grep -c 'user setup not complete'")"
           echo "=== YOUTUBE ==="
           S am force-stop com.google.android.youtube
           D 'am start -W -n com.google.android.youtube/.app.honeycomb.Shell\$HomeActivity' | head -6 || true
           sleep 12
           echo "youtube_pid=$(S pidof com.google.android.youtube)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
-          S logcat -d -t 600 | grep -iE "youtube|FATAL EXCEPTION|AndroidRuntime" | tail -14
+          S "logcat -d -t 600 | grep -iE 'youtube|FATAL EXCEPTION|AndroidRuntime' | tail -14"
+          echo "=== BT STATE ==="
+          S "cmd bluetooth_manager enable"
+          sleep 4
+          S "cmd bluetooth_manager get-state"
+          S "settings get global bluetooth_on"
+          S "dumpsys bluetooth_manager | grep -iE 'Bluetooth is|state' | head -4"
+          echo "=== WIFI STATE ==="
+          S "svc wifi enable"
+          sleep 3
+          S "cmd wifi status | head -6"
           echo "=== INSUREWISE ==="
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 "$INSURL" -o /tmp/ins.apk
           echo "$INSSHA  /tmp/ins.apk" | sha256sum --check -
@@ -153,9 +164,9 @@ jobs:
           sleep 25
           echo "insurewise_pid=$(S pidof com.insurewise)"
           S dumpsys activity activities | grep -E "topResumedActivity" | head -1
-          S logcat -d -t 3000 | grep -iE "insurewise|admob|gma|gmscore|Invalid GmsCore|UMP|consent|ads" | tail -50
+          S "logcat -d -t 3000 | grep -iE 'insurewise|admob|gma|gmscore|Invalid GmsCore|UMP|consent|ads' | tail -50"
           echo "=== CRASH ==="
-          S logcat -d -b crash -t 120 | tail -30
+          S "logcat -d -b crash -t 120 | tail -30"
           echo "=== PROBE DONE ==="
 
       - name: Modules + nfc + wlan0 probe
