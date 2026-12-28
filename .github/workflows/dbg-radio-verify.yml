@@ -158,6 +158,10 @@ jobs:
           S "logcat -d -b crash | grep -E 'FATAL EXCEPTION|Process: ' | tail -6"
           echo "--- phone log ---"
           S "logcat -d -t 20000 | grep -iE 'radio-mock|Registered android.hardware.radio|RILJ|RadioProxy|setResponseFunctions' | tail -20"
+          echo "--- netd/iptables probe ---"
+          uname -r; cat /proc/net/ip_tables_names 2>&1 | tr "\n" " "; echo
+          S "logcat -d | grep -iE 'IptablesRestore|unable to initialize|NetdService|zygote.*(died|restart|Exit)' | tail -12"
+          S "getprop init.svc.zygote; getprop sys.boot_completed; cat /proc/uptime"
           echo "=== RADIO DIAG DONE ==="
 
       - name: YouTube lib overlay verify
