@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.zelodroid.check'
+    compileSdk 35
+    ndkVersion '27.0.12077973'
+
+    defaultConfig {
+        applicationId 'com.zelodroid.check'
+        minSdk 26
+        targetSdk 35
+        versionCode 600
+        versionName '0.6.0'
+
+        externalNativeBuild {
+            cmake {
+                cppFlags ''
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+        }
+    }
+
+    signingConfigs {
+        release {
+            // Testing-only app: signed with the auto-generated debug key.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    // Provides AdvertisingIdClient; it binds to the GMS service at runtime.
+    implementation 'com.google.android.gms:play-services-ads-identifier:18.1.0'
+}
