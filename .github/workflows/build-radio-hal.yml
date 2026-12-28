@@ -70,6 +70,7 @@ jobs:
           docker cp "$cid:/vendor/lib64/." vendorlib64/
           docker rm "$cid" >/dev/null
           ls syslib64 | grep -E "^lib(hidlbase|hwbinder|base|log|utils|cutils)" | head
+          ls syslib64 | grep -i "c++" || true
           ls vendorlib64 | grep -i radio | head
       - name: Generate stubs
         run: |
@@ -81,7 +82,7 @@ jobs:
           set -euo pipefail
           NDK=$(ls -d $PWD/ndk/android-ndk-*)
           CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++
-          $CXX -std=c++17 -O2 -fPIE -pie -Wl,--allow-multiple-definition -o radio-mock.bin \
+          $CXX -std=c++17 -O2 -fPIE -pie -fno-rtti -Wl,--allow-multiple-definition -o radio-mock.bin \
             radio-mock/radio_mock.cpp \
             out/android/hardware/radio/1.0/types.cpp \
             out/android/hardware/radio/1.0/RadioAll.cpp \
@@ -96,7 +97,7 @@ jobs:
             -Ilibhwbinder/include -Ilibbase/include -Ilogging/liblog/include \
             -Icore/libutils/include -Icore/libcutils/include -Icore/libsystem/include \
             -Lsyslib64 -Lvendorlib64 \
-            -lhidlbase -lbase -llog -lutils -lcutils -l:android.hardware.radio@1.0.so
+            -nostdlib++ -lhidlbase -lbase -llog -lutils -lcutils -l:android.hardware.radio@1.0.so -lc++
           ls -la radio-mock.bin
           sha256sum radio-mock.bin
       - uses: actions/upload-artifact@v4
