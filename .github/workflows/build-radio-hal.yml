@@ -30,7 +30,7 @@ jobs:
           for f in IBase.hal types.hal; do
             get "$base/system/libhidl/+/refs/heads/android14-release/transport/base/1.0/$f" "hal/system/libhidl/transport/base/1.0/$f"
           done
-          for f in IServiceManager.hal IClientCallback.hal; do
+          for f in IServiceManager.hal IServiceNotification.hal; do
             get "$base/system/libhidl/+/refs/heads/android14-release/transport/manager/1.0/$f" "hal/system/libhidl/transport/manager/1.0/$f"
           done
       - name: Generate C++ headers and sources
