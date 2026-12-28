@@ -115,24 +115,30 @@ jobs:
           PORT=$(docker port g1 5555/tcp | head -1)
           adb connect "$PORT" >/dev/null 2>&1 || true
           S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
-          sleep 20
-          echo "=== RADIO MOCK VERIFY ==="
+          D() { timeout 40 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
+          sleep 15
+          echo "=== RADIO MOCK DIAG ==="
           echo "noril=$(S getprop ro.radio.noril)"
-          echo "--- radio-mock log ---"
-          S "logcat -d -t 600 | grep -i 'radio-mock' | tail -8"
+          echo "--- module dir ---"
+          D 'ls -la /data/adb/modules/zelodroid_identity/ | head -20'
+          echo "--- radio-mock.log ---"
+          D 'cat /data/adb/zelodroid/radio-mock.log 2>&1 | tail -20; echo "---"; logcat -d 2>/dev/null | grep -i "radio-mock" | tail -10'
+          echo "--- manual run ---"
+          D 'cd /data/adb/zelodroid 2>/dev/null; ZELO_RADIO_IMEI=359778720346020 ZELO_RADIO_MEID=A1000001234567 ZELO_RADIO_IMSI=310260977435636 ZELO_RADIO_MCC=310 ZELO_RADIO_MNC=260 ZELO_RADIO_OPERATOR=T-Mobile ZELO_RADIO_OPERATOR_SHORT=T-Mobile /data/adb/modules/zelodroid_identity/radio-mock slot1 > /data/adb/zelodroid/radio-mock-manual.log 2>&1 &
+          sleep 5
+          echo "manual_pid=$(pidof radio-mock)"
+          cat /data/adb/zelodroid/radio-mock-manual.log 2>&1 | head -20'
+          echo "--- ps ---"
+          S "ps -A | grep -iE 'radio|rild' | head -10"
           echo "--- lshal radio ---"
-          S "lshal | grep -iE 'IRadio|radio@' | head -6"
+          S "lshal 2>/dev/null | grep -iE 'radio' | head -8"
           echo "--- telephony state ---"
           S "dumpsys telephony.registry | grep -iE 'mServiceState|mSignalStrength' | head -4"
-          echo "--- gsm props ---"
-          S "getprop | grep -E 'gsm.operator|gsm.sim.state|gsm.sim.operator' | head -12"
-          echo "--- imei via iphonesubinfo ---"
-          S "service call iphonesubinfo 1 | head -8"
-          echo "--- radio processes ---"
-          S "ps -A | grep -iE 'radio|rild' | head -8"
-          echo "--- ril logcat ---"
-          S "logcat -d -t 800 | grep -iE 'RILJ|GsmCdmaPhone|RadioResponse|radio@1.0' | tail -25"
-          echo "=== RADIO VERIFY DONE ==="
+          echo "--- imei ---"
+          S "service call iphonesubinfo 1 | head -6"
+          echo "--- avc/linker logcat ---"
+          S "logcat -d | grep -iE 'CANNOT LINK|avc:.*radio|avc:.*hwservice|registerAsService' | tail -15"
+          echo "=== RADIO DIAG DONE ==="
 
       - name: Modules + nfc + wlan0 probe
         run: |
