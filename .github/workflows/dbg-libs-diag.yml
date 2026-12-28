@@ -1,0 +1,39 @@
+name: Diag hidl libs in image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Inspect libs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils >/dev/null
+          img="ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de"
+          docker pull --quiet "$img"
+          cid=$(docker create "$img")
+          mkdir -p sys vendor apex
+          docker cp "$cid:/system/lib64/." sys/
+          docker cp "$cid:/vendor/lib64/." vendor/
+          docker cp "$cid:/system/apex/." apex/ 2>/dev/null || true
+          echo "== hidl/binder libs in system/lib64:"
+          ls -la sys | grep -iE "hidl|hwbinder|binder" | awk '{print $1, $5, $9, $10, $11}' || true
+          echo "== in vendor/lib64:"
+          ls -la vendor | grep -iE "hidl|hwbinder|binder" | awk '{print $1, $5, $9, $10, $11}' || true
+          echo "== apex entries:"
+          ls -la apex 2>/dev/null | awk '{print $5, $9}' | head -25 || true
+          docker rm "$cid" >/dev/null
+          for f in sys/libhidlbase.so sys/libhidltransport.so vendor/libhidlbase.so; do
+            if [ -f "$f" ]; then
+              echo "== $f matches=$(readelf --dyn-syms -W "$f" 2>/dev/null | grep -cE 'TaskRunner|registerAsServiceInternal|BHwBinder' || true) size=$(stat -c %s "$f") link=$(readlink "$f" || echo no)"
+            fi
+          done
+          echo "== libc++.so mutex syms: $(readelf --dyn-syms -W sys/libc++.so 2>/dev/null | grep -c mutex || true)"
+          echo "DIAG DONE"
