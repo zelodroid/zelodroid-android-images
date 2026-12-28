@@ -12,7 +12,7 @@ env:
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
   APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
   APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
-  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v11.tar.gz
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v12.tar.gz
 
 jobs:
   verify:
@@ -98,7 +98,16 @@ jobs:
             [ "$a" = "1" ] && { ok=1; break; }
             sleep 5
           done
-          if [ "$ok" != "1" ]; then echo "BOOT FAILED"; exit 1; fi
+          if [ "$ok" != "1" ]; then
+            echo "BOOT FAILED"
+            echo "--- container logs ---"; docker logs p1 2>&1 | tail -30
+            echo "--- container logcat tail ---"; timeout 20 docker exec p1 /system/bin/sh -c "logcat -d -t 40 2>&1 | tail -40" 2>&1 | tail -45
+            echo "--- container ps ---"; timeout 20 docker exec p1 /system/bin/sh -c "ps -A | head -30" 2>&1 | tail -35
+            echo "--- host dmesg ---"; sudo dmesg 2>&1 | tail -15
+            echo "--- adb state ---"; timeout 10 docker port g1 5555/tcp 2>&1 | head -3
+            echo "=== BOOT FAILED DIAG DONE ==="
+            exit 1
+          fi
           echo "boot completed at $(( $(date +%s) - t0 ))s"
           sleep 15
           for i in 1 2 3 4 5 6 7 8; do
