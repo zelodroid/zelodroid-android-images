@@ -164,7 +164,7 @@ final class IdentityInfo {
                 out.put("sim_state", simStateName(tm.getSimState()));
                 out.put("sim_operator", safe(tm.getSimOperatorName()) + " / " + safe(tm.getSimOperator()));
                 out.put("network_operator", safe(tm.getNetworkOperatorName()) + " / " + safe(tm.getNetworkOperator()));
-                out.put("data_network_type", TelephonyManager.getNetworkTypeName(tm.getDataNetworkType()));
+                out.put("data_network_type", networkTypeName(tm.getDataNetworkType()));
             }
         } catch (Throwable error) {
             put(out, "telephony_error", String.valueOf(error));
@@ -320,6 +320,51 @@ final class IdentityInfo {
             return out.toString();
         } catch (Throwable error) {
             return "";
+        }
+    }
+
+    private static String networkTypeName(int type) {
+        switch (type) {
+            case TelephonyManager.NETWORK_TYPE_GPRS:
+                return "GPRS";
+            case TelephonyManager.NETWORK_TYPE_EDGE:
+                return "EDGE";
+            case TelephonyManager.NETWORK_TYPE_UMTS:
+                return "UMTS";
+            case TelephonyManager.NETWORK_TYPE_CDMA:
+                return "CDMA";
+            case TelephonyManager.NETWORK_TYPE_EVDO_0:
+                return "EVDO_0";
+            case TelephonyManager.NETWORK_TYPE_EVDO_A:
+                return "EVDO_A";
+            case TelephonyManager.NETWORK_TYPE_1xRTT:
+                return "1xRTT";
+            case TelephonyManager.NETWORK_TYPE_HSDPA:
+                return "HSDPA";
+            case TelephonyManager.NETWORK_TYPE_HSUPA:
+                return "HSUPA";
+            case TelephonyManager.NETWORK_TYPE_HSPA:
+                return "HSPA";
+            case TelephonyManager.NETWORK_TYPE_IDEN:
+                return "IDEN";
+            case TelephonyManager.NETWORK_TYPE_EVDO_B:
+                return "EVDO_B";
+            case TelephonyManager.NETWORK_TYPE_LTE:
+                return "LTE";
+            case TelephonyManager.NETWORK_TYPE_EHRPD:
+                return "EHRPD";
+            case TelephonyManager.NETWORK_TYPE_HSPAP:
+                return "HSPAP";
+            case TelephonyManager.NETWORK_TYPE_GSM:
+                return "GSM";
+            case TelephonyManager.NETWORK_TYPE_TD_SCDMA:
+                return "TD_SCDMA";
+            case TelephonyManager.NETWORK_TYPE_IWLAN:
+                return "IWLAN";
+            case TelephonyManager.NETWORK_TYPE_NR:
+                return "NR";
+            default:
+                return "UNKNOWN(" + type + ")";
         }
     }
 
