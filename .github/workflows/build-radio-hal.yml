@@ -59,6 +59,8 @@ jobs:
           curl -fsSL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip || curl -fsSL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
           unzip -q ndk.zip -d ndk
           ls ndk
+          sed -i 's/__ndk1/__1/g' ndk/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1/__config_site
+          grep -n "ABI_NAMESPACE\|ABI_VERSION" ndk/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/c++/v1/__config_site | head -4
       - name: Extract device libraries
         run: |
           set -euo pipefail
