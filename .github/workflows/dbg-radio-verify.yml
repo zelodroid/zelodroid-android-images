@@ -143,6 +143,8 @@ jobs:
           S "dumpsys telephony.registry | grep -iE 'mServiceState|mSignalStrength' | head -4"
           echo "--- imei ---"
           S "service call iphonesubinfo 1 | head -8"
+          S "service call iphonesubinfo 4 | head -8"
+          S "cmd phone help 2>&1 | head -12"
           echo "--- crash tail ---"
           S "logcat -d -b crash | grep -E 'FATAL EXCEPTION|Process: ' | tail -6"
           echo "--- phone log ---"
@@ -166,7 +168,9 @@ jobs:
           echo "--- package info ---"
           S "dumpsys package com.google.android.youtube | grep -E 'codePath|nativeLibraryDir|primaryCpuAbi|versionName|resourcePath|legacyNativeLibraryDir' | head -10"
           echo "--- launch ---"
-          S "am force-stop com.google.android.youtube; am start -W -n 'com.google.android.youtube/com.google.android.apps.youtube.app.honeycomb.Shell\$HomeActivity' | head -12"
+          comp=$(S "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.google.android.youtube | tail -1")
+          echo "launcher=[$comp]"
+          S "am force-stop com.google.android.youtube; am start -W -n '$comp' | head -12"
           sleep 25
           echo "--- after launch ---"
           S "ps -A | grep -i youtube | head -5"
