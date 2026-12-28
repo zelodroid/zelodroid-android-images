@@ -1,0 +1,49 @@
+name: Build radio HAL mock (hidl-gen headers)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install hidl-gen
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq hidl-gen
+          hidl-gen --version || true
+          which hidl-gen
+      - name: Fetch radio 1.0 HAL sources
+        run: |
+          set -euo pipefail
+          mkdir -p hal/hardware/interfaces/radio/1.0 hal/system/libhidl/transport/base/1.0 hal/system/libhidl/transport/manager/1.0
+          base="https://android.googlesource.com/platform"
+          get() { curl -fsSL "$1?format=TEXT" | base64 -d > "$2"; echo "fetched $2 $(wc -c < "$2")"; }
+          for f in types.hal IRadio.hal IRadioResponse.hal IRadioIndication.hal; do
+            get "$base/hardware/interfaces/+/refs/heads/android14-release/radio/1.0/$f" "hal/hardware/interfaces/radio/1.0/$f"
+          done
+          for f in IBase.hal types.hal; do
+            get "$base/system/libhidl/+/refs/heads/android14-release/transport/base/1.0/$f" "hal/system/libhidl/transport/base/1.0/$f"
+          done
+          for f in IServiceManager.hal IClientCallback.hal; do
+            get "$base/system/libhidl/+/refs/heads/android14-release/transport/manager/1.0/$f" "hal/system/libhidl/transport/manager/1.0/$f"
+          done
+      - name: Generate C++ headers and sources
+        run: |
+          set -euo pipefail
+          cd hal
+          mkdir -p ../out
+          hidl-gen -o ../out -Lc++-headers -Lc++-sources -r android.hardware:hardware/interfaces -r android.hidl:system/libhidl/transport android.hardware.radio@1.0
+          echo "=== generated ==="
+          find ../out -type f | sort
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: radio-hal-gen
+          path: out/
+          retention-days: 7
