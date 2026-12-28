@@ -95,7 +95,7 @@ class RadioMock : public IRadio {
     }
 
     Return<void> getImsiForApp(int32_t serial, const hidl_string&) override {
-        if (mResponse != nullptr) mResponse->getImsiForAppResponse(ok(serial), mImsi);
+        if (mResponse != nullptr) mResponse->getIMSIForAppResponse(ok(serial), mImsi);
         return Void();
     }
 
