@@ -109,6 +109,10 @@ jobs:
             exit 1
           fi
           echo "boot completed at $(( $(date +%s) - t0 ))s"
+          echo "--- early iptables probe ---"
+          timeout 10 adb -s "$PORT" shell "logcat -d | grep -ciE 'IptablesRestore'" | tr -d '\r' || true
+          timeout 10 adb -s "$PORT" shell "logcat -d | grep -iE 'unable to initialize table' | head -3" | tr -d '\r' || true
+          timeout 10 adb -s "$PORT" shell "logcat -d | grep -iE 'zygote.*(died|Exit|restart)' | head -3" | tr -d '\r' || true
           sleep 15
           for i in 1 2 3 4 5 6 7 8; do
             ap=$(docker exec p1 /system/bin/sh -c 'cat /data/adb/zelodroid/identity.applied 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
