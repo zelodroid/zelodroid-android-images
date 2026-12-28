@@ -27,17 +27,11 @@ android {
         }
     }
 
-    signingConfigs {
-        release {
-            // Testing-only app: signed with the auto-generated debug key.
-            signingConfig signingConfigs.debug
-        }
-    }
-
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.release
+            // Testing-only app: signed with the auto-generated debug key.
+            signingConfig signingConfigs.debug
         }
     }
 
