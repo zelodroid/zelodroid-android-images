@@ -92,11 +92,17 @@ final class IdentityInfo {
                     meid = tm.getMeid();
                 } catch (Throwable ignored) {
                 }
+                if (meid == null || meid.isEmpty()) {
+                    meid = Probes.prop("ro.telephony.meid");
+                }
                 out.put("meid", safe(meid));
                 String number = "";
                 try {
                     number = tm.getLine1Number();
                 } catch (Throwable ignored) {
+                }
+                if (number == null || number.isEmpty()) {
+                    number = Probes.prop("persist.vendor.radio.msisdn");
                 }
                 out.put("phone_number", safe(number));
             }
@@ -303,24 +309,28 @@ final class IdentityInfo {
     private static String hardwareAddress(String name) {
         try {
             NetworkInterface ni = NetworkInterface.getByName(name);
-            if (ni == null) {
-                return "";
-            }
-            byte[] mac = ni.getHardwareAddress();
-            if (mac == null || mac.length == 0) {
-                return "";
-            }
-            StringBuilder out = new StringBuilder();
-            for (byte b : mac) {
-                if (out.length() > 0) {
-                    out.append(':');
+            if (ni != null) {
+                byte[] mac = ni.getHardwareAddress();
+                if (mac != null && mac.length > 0) {
+                    StringBuilder out = new StringBuilder();
+                    for (byte b : mac) {
+                        if (out.length() > 0) {
+                            out.append(':');
+                        }
+                        out.append(String.format(Locale.US, "%02x", b & 0xff));
+                    }
+                    return out.toString();
                 }
-                out.append(String.format(Locale.US, "%02x", b & 0xff));
             }
-            return out.toString();
-        } catch (Throwable error) {
-            return "";
+        } catch (Throwable ignored) {
         }
+        // Android 11+ hides MAC addresses from apps; the interface address is
+        // still readable through sysfs on this phone.
+        String sysfs = Probes.readTextFile("/sys/class/net/" + name + "/address").trim();
+        if (sysfs.matches("([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")) {
+            return sysfs.toLowerCase(Locale.US);
+        }
+        return "";
     }
 
     private static String networkTypeName(int type) {
