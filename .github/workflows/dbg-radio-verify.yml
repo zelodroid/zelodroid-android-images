@@ -144,6 +144,11 @@ jobs:
           D 'cat /proc/self/attr/current; ls /system/etc/selinux/ | head -12; ls /vendor/etc/selinux/ 2>/dev/null | head -12'
           D 'grep -i radio /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -6; echo ---; grep -i radio /vendor/etc/selinux/vendor_hwservice_contexts 2>/dev/null | head -6'
           D 'grep -c "" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null; grep -i "IBase" /system/etc/selinux/plat_hwservice_contexts 2>/dev/null | head -3'
+          echo "--- vintf overlay ---"
+          D 'ls -la /vendor/etc/vintf/ 2>&1 | head -14'
+          D 'ls -la /vendor/etc/vintf/manifest/ 2>&1 | head -10'
+          D 'cat /vendor/etc/vintf/manifest/zelodroid-radio.xml 2>&1 | head -8'
+          D 'grep -i zelodroid /proc/mounts | head -6; grep " /vendor " /proc/mounts | head -3'
           echo "=== RADIO DIAG DONE ==="
 
       - name: Modules + nfc + wlan0 probe
