@@ -116,18 +116,16 @@ jobs:
           S() { timeout 25 adb -s "$PORT" shell "$@" 2>&1 | tr -d '\r' || true; }
           mkdir -p audit
           echo "model=$(S getprop ro.product.model)"
-          S pm list packages -u | sed 's/^package://' | sort > audit/packages-all.txt
-          echo "packages total $(wc -l < audit/packages-all.txt)"
           S pm list packages -3 | sed 's/^package://' | sort > audit/packages-3p.txt
           echo "=== USER APPS (third party) ==="; cat audit/packages-3p.txt
           echo "=== PACKAGE GROUPS ==="
-          grep -iE "calendar|webview|trichrome|searchbox|quicksearch|deskclock|documentsui|contacts|dialer|messaging|camera|gallery|music|soundrecorder|email|browser|vending|youtube|maps|docs|photos|tachyon|chrome|gm$" audit/packages-all.txt || true
+          S pm list packages -u | sed 's/^package://' | sort > audit/packages-all.txt
+          grep -iE "calendar|webview|trichrome|searchbox|quicksearch|deskclock|documentsui|contacts|dialer|messaging|camera|gallery|music|soundrecorder|email|browser|vending|youtube|maps|docs|photos|tachyon|chrome" audit/packages-all.txt || true
           echo "=== DISABLED PACKAGES ==="; S pm list packages -d | sed 's/^package://' | sort || true
-          echo "=== WEBVIEW STATE ==="; S dumpsys webviewupdate | head -40
+          echo "=== WEBVIEW STATE ==="; S dumpsys webviewupdate | head -30
           echo "=== LAUNCHER QUERY ==="
           S cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER > audit/launcher-raw.txt || true
-          head -5 audit/launcher-raw.txt
-          grep -E '^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$' audit/launcher-raw.txt | sort -u > audit/components.txt || true
+          grep -E '^ +[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$' audit/launcher-raw.txt | sed 's/^ *//' | sort -u > audit/components.txt || true
           echo "launcher components $(wc -l < audit/components.txt)"
           cat audit/components.txt
           echo "=== LAUNCH TEST ==="
@@ -135,21 +133,22 @@ jobs:
           while IFS= read -r comp; do
             pkg="${comp%%/*}"
             S am force-stop "$pkg" >/dev/null 2>&1 || true
+            timeout 10 adb -s "$PORT" logcat -b crash -c >/dev/null 2>&1 || true
             out=$(S am start -W -n "$comp")
             status=$(printf '%s\n' "$out" | grep -E "Status:|Error:" | head -1 || true)
-            sleep 5
+            sleep 4
             top=$(S dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -1 || true)
-            echo "$comp | $status | top=$top" >> audit/launch-test.txt
+            crash=$(timeout 10 adb -s "$PORT" logcat -d -b crash -t 80 2>/dev/null | tr -d '\r' | grep -E "FATAL EXCEPTION|Process: |Caused by:|ANR in" | head -4 | tr '\n' ' ' | cut -c1-240 || true)
+            echo "$comp | $status | top=[$top] | crash=[$crash]" >> audit/launch-test.txt
+            echo "LAUNCHED $comp | $status | crash=[$crash]" | cut -c1-300
           done < audit/components.txt
-          cat audit/launch-test.txt
+          echo "=== LAUNCH TEST DONE ==="
           echo "=== CRASH BUFFER ==="
           S logcat -d -b crash -t 300 > audit/crash-after.txt || true
-          grep -E "FATAL EXCEPTION|Process: |ANR in" audit/crash-after.txt | head -40 || true
           echo "crash lines: $(wc -l < audit/crash-after.txt)"
-          echo "=== GMS VERSION ==="
-          S dumpsys package com.google.android.gms | grep -m2 -E "versionName|versionCode" || true
-          echo "=== WEBVIEW PKG INFO ==="
-          for w in com.google.android.webview com.android.webview com.google.android.trichromelibrary_6047 com.google.android.trichromelibrary; do echo "$w:"; S dumpsys package $w | grep -m1 -E "versionName" || true; done
+          echo "=== FATAL IN MAIN LOG ==="
+          S logcat -d -t 2500 | grep -E "FATAL EXCEPTION|ANR in " | tail -40 > audit/fatal-main.txt || true
+          cat audit/fatal-main.txt || true
           echo "=== APPS AUDIT DONE ==="
 
       - name: Modules + nfc + wlan0 probe
