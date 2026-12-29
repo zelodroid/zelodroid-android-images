@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f
   TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
   STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v15.tar.gz
