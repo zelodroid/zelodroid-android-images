@@ -1,0 +1,84 @@
+name: Golden-v5 diag - overlay image vs first v5 boot compare
+
+# Boots two images on the same runner and reports where they stop:
+# - IMG_GOOD: golden-v5 without the WebView RRO (digest 9ba6960f..., booted 62 s)
+# - IMG_BAD: golden-v5 with /system/product/overlay/ZeloWebViewOverlay (digest ecb96fd9...)
+# workflow_dispatch only; no inputs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb >/dev/null
+          docker pull --quiet "ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f"
+          docker pull --quiet "ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321"
+          echo pulled both
+
+      - name: Boot compare
+        run: |
+          set +e
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          boot_one() {
+            local name="$1" ref="$2"
+            echo "=== BOOT $name ($ref) ==="
+            adb kill-server >/dev/null 2>&1 || true
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            binder_args=()
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+            fi
+            docker rm -f "rd_$name" >/dev/null 2>&1 || true
+            docker volume rm -f "rd_${name}_data" >/dev/null 2>&1 || true
+            docker volume create "rd_${name}_data" >/dev/null
+            docker run -d --privileged --name "rd_$name" -p 127.0.0.1:5555:5555 -v "rd_${name}_data:/data" "${binder_args[@]}" "$ref" \
+              androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
+            local t0=$(date +%s) state="" booted=0
+            for i in $(seq 1 45); do
+              timeout 5 adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+              a=$(timeout 5 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              state=$(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' "rd_$name" 2>/dev/null || true)
+              if [ $((i % 5)) -eq 0 ] || [ "$a" = "1" ]; then echo "t=$(( $(date +%s) - t0 ))s boot=[$a] $state"; fi
+              [ "$a" = "1" ] && { booted=1; break; }
+              case "$state" in exited*) echo "container exited: $state"; break;; esac
+              sleep 3
+            done
+            echo "--- now (t=$(( $(date +%s) - t0 ))s) booted=$booted ---"
+            docker ps -a --filter "name=rd_$name" --format '{{.Names}} {{.Status}}' || true
+            if [ "$booted" = "1" ]; then
+              sleep 5
+              echo "--- props ---"
+              timeout 10 adb -s 127.0.0.1:5555 shell "getprop sys.boot_completed; getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim; getprop ro.build.version.release" | tr -d '\r' || true
+              echo "--- webviewupdate ---"
+              timeout 15 adb -s 127.0.0.1:5555 shell dumpsys webviewupdate | head -22 | tr -d '\r' || true
+              echo "--- chrome pkg ---"
+              timeout 15 adb -s 127.0.0.1:5555 shell dumpsys package com.android.chrome | grep -E "versionName|primaryCpuAbi" | head -3 | tr -d '\r' || true
+            else
+              echo "--- docker logs tail ---"
+              docker logs --tail 50 "rd_$name" 2>&1 | tail -50 || true
+              echo "--- init state via docker exec ---"
+              timeout 10 docker exec "rd_$name" /system/bin/sh -c 'getprop init.svc.zygote; getprop init.svc.surfaceflinger; getprop init.svc.bootanim; getprop sys.boot_completed; dmesg | tail -8' 2>&1 | tr -d '\r' | tail -20 || true
+              echo "--- logcat tail via docker exec ---"
+              timeout 12 docker exec "rd_$name" /system/bin/sh -c 'logcat -d -t 60' 2>&1 | tr -d '\r' | tail -60 || true
+              echo "--- crash buffer via docker exec ---"
+              timeout 12 docker exec "rd_$name" /system/bin/sh -c 'logcat -d -b crash -t 40' 2>&1 | tr -d '\r' | tail -40 || true
+            fi
+            docker rm -f "rd_$name" >/dev/null 2>&1 || true
+            docker volume rm -f "rd_${name}_data" >/dev/null 2>&1 || true
+          }
+          boot_one good "ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f"
+          boot_one bad "ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321"
+          echo "=== DIAG DONE ==="
