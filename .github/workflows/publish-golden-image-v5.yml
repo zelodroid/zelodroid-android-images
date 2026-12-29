@@ -1,0 +1,173 @@
+name: Publish golden Android image v5
+
+# Builds android-14-golden-v5 on top of the pinned golden-v4 image:
+# - Chrome 159.0.8154.112 arm64-v8a (com.android.chrome-arm64.apk) replaces the
+#   32-bit armeabi-v7a Chrome that v4 shipped for com.android.chrome.
+# - Google Android System WebView 159.0.8154.107 arm64 (com.google.android.webview)
+#   is added as a product app next to the image's com.android.webview 125.
+# The redroid image has no /bin/sh, so a Dockerfile RUN cannot delete the old
+# Chrome split files. Instead the workflow starts the v4 image with its
+# /system/bin/sh entrypoint, edits /system in the container layer and commits
+# the result, then restores the original Entrypoint through a FROM Dockerfile
+# before pushing to ghcr.io/zelodroid/zelodroid-android-images.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMG_V4: ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de
+  IMAGE_TAG: ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v5
+  APPS_BASE: https://github.com/zelodroid/zelodroid-android-images/releases/download/golden-v5-apps-20261230
+  CHROME_SHA: 56f01739b5b7207bbd6f885fc067ad1b360e905f0b4722167d449144a97c5132
+  WEBVIEW_SHA: 145aab85a1ce53eada634818231a883dada8f9632a3d38a72470801b8351c601
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          mkdir -p evidence /tmp/v5work /tmp/v5empty
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq >/dev/null
+          docker pull --quiet "$IMG_V4"
+
+      - name: Download apps and verify hashes
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 900 "$APPS_BASE/com.android.chrome-arm64.apk" -o /tmp/v5work/chrome.apk &
+          cp1=$!
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 900 "$APPS_BASE/com.google.android.webview-arm64.apk" -o /tmp/v5work/webview.apk &
+          cp2=$!
+          wait $cp1 $cp2
+          echo "$CHROME_SHA  /tmp/v5work/chrome.apk" | sha256sum --check -
+          echo "$WEBVIEW_SHA  /tmp/v5work/webview.apk" | sha256sum --check -
+          ls -la /tmp/v5work
+
+      - name: Build v5 layer (container edit + docker commit)
+        run: |
+          set -euo pipefail
+          EP=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMG_V4")
+          CM=$(docker image inspect --format '{{json .Config.Cmd}}' "$IMG_V4")
+          echo "v4 entrypoint=$EP cmd=$CM" | tee evidence/orig-config.txt
+          cid=$(docker run -d --entrypoint /system/bin/sh "$IMG_V4" -c 'sleep 3000')
+          echo "builder cid=$cid"
+          docker exec "$cid" /system/bin/sh -c 'rm -rf /system/product/app/Chrome && mkdir -p /system/product/app/Chrome /system/product/app/WebViewGoogle && ls -la /system/product/app | head -40'
+          docker cp /tmp/v5work/chrome.apk "$cid:/system/product/app/Chrome/Chrome.apk"
+          docker cp /tmp/v5work/webview.apk "$cid:/system/product/app/WebViewGoogle/WebViewGoogle.apk"
+          docker exec "$cid" /system/bin/sh -c 'chmod 0644 /system/product/app/Chrome/Chrome.apk /system/product/app/WebViewGoogle/WebViewGoogle.apk; sync; ls -la /system/product/app/Chrome /system/product/app/WebViewGoogle'
+          docker commit "$cid" zelodroid/redroid:14-v5-raw >/dev/null
+          docker rm -f "$cid" >/dev/null
+          {
+            echo "FROM zelodroid/redroid:14-v5-raw"
+            if [ "$EP" != "null" ]; then echo "ENTRYPOINT $EP"; else echo "ENTRYPOINT []"; fi
+            if [ "$CM" != "null" ]; then echo "CMD $CM"; fi
+          } > /tmp/v5empty/Dockerfile
+          cat /tmp/v5empty/Dockerfile
+          docker build -q -f /tmp/v5empty/Dockerfile -t zelodroid/redroid:14-v5 /tmp/v5empty
+          EP2=$(docker image inspect --format '{{json .Config.Entrypoint}}' zelodroid/redroid:14-v5)
+          echo "v5 entrypoint=$EP2 (orig=$EP)" | tee evidence/entrypoint-check.txt
+          if [ "$EP2" != "$EP" ]; then echo "ENTRYPOINT MISMATCH"; exit 1; fi
+          docker image inspect zelodroid/redroid:14-v5 --format '{{.Id}}' | tee evidence/image-id.txt
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag zelodroid/redroid:14-v5 "$IMAGE_TAG"
+          docker push "$IMAGE_TAG"
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_TAG")"
+          echo "$ref" | tee evidence/image-digest.txt
+          echo "$ref" | grep -Eq '^ghcr\.io/zelodroid/zelodroid-android-images@sha256:[a-f0-9]{64}$'
+
+      - name: Boot v5 on fresh volume and verify apps
+        run: |
+          set -euo pipefail
+          ref="$(cat evidence/image-digest.txt)"
+          adb kill-server >/dev/null 2>&1 || true
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          booted=0
+          for boot_attempt in 1 2 3; do
+            sudo umount /dev/binderfs >/dev/null 2>&1 || true
+            sudo mkdir -p /dev/binderfs
+            binder_args=()
+            if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+              sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+              binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+            fi
+            docker rm -f v5rd >/dev/null 2>&1 || true
+            if [ "$boot_attempt" = "1" ]; then
+              docker volume rm -f v5rd-data >/dev/null 2>&1 || true
+              docker volume create v5rd-data >/dev/null
+            fi
+            docker run -d --privileged --name v5rd -p 127.0.0.1:5555:5555 -v v5rd-data:/data "${binder_args[@]}" "$ref" \
+              androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+              androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420
+            t0=$(date +%s)
+            booted=0
+            for attempt in $(seq 1 40); do
+              timeout 5 adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+              if [ "$(timeout 5 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                booted=1
+                echo "boot_attempt=$boot_attempt boot_seconds=$(( $(date +%s) - t0 ))" | tee evidence/boot-seconds.txt
+                break
+              fi
+              if [ "$attempt" -eq 30 ]; then
+                logd_state="$(timeout 8 docker exec v5rd /system/bin/sh -c 'getprop init.svc.logd' 2>/dev/null | tr -d '\r' || true)"
+                if [ "$logd_state" != "running" ]; then echo "logd=${logd_state:-missing}; abandoning boot attempt"; break; fi
+              fi
+              sleep 3
+            done
+            if [ "$booted" = 1 ]; then break; fi
+            docker logs --tail 60 v5rd > "evidence/boot-${boot_attempt}-docker.log" 2>&1 || true
+          done
+          if [ "$booted" != 1 ]; then
+            echo "v5 boot failed"
+            docker logs --tail 120 v5rd || true
+            exit 1
+          fi
+          adb -s 127.0.0.1:5555 root >/dev/null 2>&1 || true
+          sleep 3
+          adb -s 127.0.0.1:5555 shell getprop ro.build.version.release | tr -d '\r' | tee evidence/android-release.txt
+          [ "$(tr -d '\r\n' < evidence/android-release.txt)" = "14" ]
+          sleep 20
+          adb -s 127.0.0.1:5555 shell pm list packages | tr -d '\r' | sed 's/^package://' | sort > evidence/packages.txt
+          echo "packages: $(wc -l < evidence/packages.txt)"
+          missing=0
+          for pkg in com.android.vending com.google.android.gms com.google.android.gsf com.google.android.googlequicksearchbox com.android.chrome com.google.android.webview com.google.android.gm com.google.android.youtube com.google.android.apps.maps com.google.android.apps.docs com.google.android.apps.photos com.google.android.calendar com.google.android.apps.tachyon com.google.android.dialer com.google.android.apps.messaging com.android.settings com.android.contacts com.android.camera2 com.android.deskclock com.google.android.calculator; do
+            if grep -qx "$pkg" evidence/packages.txt; then echo "PKG ok  $pkg"; else echo "PKG MISSING $pkg"; missing=1; fi
+          done
+          [ "$missing" = "0" ]
+          echo "=== v5 chrome + webview ==="
+          adb -s 127.0.0.1:5555 shell dumpsys package com.android.chrome | grep -E "versionName|versionCode|primaryCpuAbi|codePath|splits" | tr -d '\r' | tee evidence/chrome-pkg.txt
+          adb -s 127.0.0.1:5555 shell dumpsys package com.google.android.webview | grep -E "versionName|versionCode|primaryCpuAbi|codePath" | tr -d '\r' | tee evidence/webview-pkg.txt
+          adb -s 127.0.0.1:5555 shell dumpsys webviewupdate | tr -d '\r' | tee evidence/webviewupdate.txt
+          echo "--- try setting Google WebView as implementation ---"
+          adb -s 127.0.0.1:5555 shell cmd webviewupdate set-webview-implementation com.google.android.webview 2>&1 | tr -d '\r' | tee evidence/webview-set.txt || true
+          sleep 3
+          adb -s 127.0.0.1:5555 shell dumpsys webviewupdate | grep -E "Current WebView package|Valid package|not installed|is not" | tr -d '\r' | tee evidence/webviewupdate-after.txt
+          echo "=== GMS dynamite tells ==="
+          timeout 10 adb -s 127.0.0.1:5555 shell logcat -d 2>/dev/null | grep -c -E "Invalid GmsCore APK" > evidence/dynamite.txt || true
+          cat evidence/dynamite.txt
+          docker rm -f v5rd >/dev/null 2>&1 || true
+          docker volume rm -f v5rd-data >/dev/null 2>&1 || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-image-v5-evidence-${{ github.run_id }}
+          path: evidence/
+          retention-days: 90
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo '## Golden image v5 publish'
+            for f in evidence/image-digest.txt evidence/image-id.txt evidence/boot-seconds.txt evidence/android-release.txt evidence/chrome-pkg.txt evidence/webview-pkg.txt evidence/webviewupdate-after.txt evidence/webview-set.txt evidence/dynamite.txt; do
+              if [ -f "$f" ]; then echo "### $f"; echo '```'; cat "$f"; echo '```'; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
