@@ -72,6 +72,7 @@ jobs:
           cp -a /stage/telephony-module /data/adb/modules/zelodroid_telephony
           cp -a /stage/nfc-module /data/adb/modules/zelodroid_nfc
           chmod 0755 /data/adb/modules/zelodroid_identity/*.sh /data/adb/modules/zelodroid_selinux/*.sh /data/adb/modules/zelodroid_selinux/system/bin/getenforce
+          chmod 0755 /data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim 2>/dev/null || true
           chmod 0644 /data/adb/modules/zelodroid_identity/module.prop /data/adb/modules/zelodroid_identity/system.prop /data/adb/modules/zelodroid_identity/kernel-version /data/adb/modules/zelodroid_identity/kernel-release
           rm -f /data/adb/zelodroid/identity.applied
           echo identity-staged'
@@ -161,6 +162,8 @@ jobs:
           D() { timeout 30 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
           echo "=== V13 PROPS ==="
           S "getprop ro.hardware; getprop ro.boot.hardware; getprop ro.hardware.gralloc; getprop ro.hardware.vulkan; getprop ro.boot.redroid_gpu_mode; getprop ro.boot.use_memfd; getprop ro.build.product; getprop ro.product.vendor_dlkm.model; getprop vendor.bt.rootcanal_mac_address; getprop vendor.bt.rootcanal_test_console"
+          echo "=== V13 HAL FILE ==="
+          S "sha256sum /vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim; ls -la /vendor/bin/hw/ | grep -i bluetooth; getprop init.svc.vendor.bluetooth-1-1"
           echo "=== V13 BT ==="
           S "logcat -d -b crash | grep -c 'Invalid address'"
           S "logcat -d -b crash | grep -iE 'bluetooth|rootcanal' | tail -12"
