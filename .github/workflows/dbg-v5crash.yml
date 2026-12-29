@@ -1,0 +1,75 @@
+name: Golden-v5 overlay crash diag - capture the SystemServer exception
+
+# Boots the overlay golden-v5 image (ecb96fd9) and, when boot does not complete,
+# prints the full crash buffer records of com.android.server (SystemServer /
+# PackageManagerService / InitAppsHelper) plus the PackageManager/overlay log
+# lines so the exception text behind the boot loop is visible.
+# workflow_dispatch only; no inputs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crashdiag:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb >/dev/null
+          docker pull --quiet "ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321"
+          echo pulled
+
+      - name: Boot and capture crash
+        run: |
+          set +e
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          sudo umount /dev/binderfs >/dev/null 2>&1 || true
+          sudo mkdir -p /dev/binderfs
+          binder_args=()
+          if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+            sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+            binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+          fi
+          docker rm -f rd >/dev/null 2>&1 || true
+          docker volume rm -f rd_data >/dev/null 2>&1 || true
+          docker volume create rd_data >/dev/null
+          docker run -d --privileged --name rd -p 127.0.0.1:5555:5555 -v rd_data:/data "${binder_args[@]}" \
+            "ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321" \
+            androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
+          t0=$(date +%s); booted=0
+          for i in $(seq 1 50); do
+            timeout 5 adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            if [ "$a" = "1" ]; then booted=1; echo "booted at $(( $(date +%s) - t0 ))s"; break; fi
+            if [ $((i % 10)) -eq 0 ]; then echo "t=$(( $(date +%s) - t0 ))s boot=[]"; fi
+            sleep 3
+          done
+          echo "booted=$booted"
+          if [ "$booted" = "1" ]; then
+            sleep 5
+            echo "--- webviewupdate ---"
+            timeout 15 adb -s 127.0.0.1:5555 shell dumpsys webviewupdate | head -24 | tr -d '\r' || true
+            echo "--- chrome ---"
+            timeout 15 adb -s 127.0.0.1:5555 shell dumpsys package com.android.chrome | grep -E "versionName|primaryCpuAbi" | head -3 | tr -d '\r' || true
+            echo "--- overlay region ---"
+            timeout 10 adb -s 127.0.0.1:5555 shell "cmd overlay list 2>/dev/null | grep -i zelo | head -5" | tr -d '\r' || true
+          else
+            echo "=== crash buffer (com.android.server) ==="
+            timeout 15 docker exec rd /system/bin/sh -c "logcat -d -b crash | grep -B4 -A30 'Process: com.android.server'" 2>&1 | tr -d '\r' | head -90
+            echo "=== crash buffer tail ==="
+            timeout 15 docker exec rd /system/bin/sh -c "logcat -d -b crash -t 80" 2>&1 | tr -d '\r' | tail -40
+            echo "=== PM / overlay logcat ==="
+            timeout 15 docker exec rd /system/bin/sh -c "logcat -d | grep -iE 'PackageManager|InitApps|ZeloWebView|zelodroid.webview|Failed to parse|overlay' | head -50" 2>&1 | tr -d '\r' | head -50
+            echo "=== zygote/system_server state ==="
+            timeout 10 docker exec rd /system/bin/sh -c 'getprop init.svc.zygote; getprop init.svc.zygote_secondary; getprop sys.boot_completed; ps -A | grep -E "zygote|system_server" | head -5' 2>&1 | tr -d '\r' | head -12
+          fi
+          docker rm -f rd >/dev/null 2>&1 || true
+          docker volume rm -f rd_data >/dev/null 2>&1 || true
+          echo "=== CRASHDIAG DONE ==="
