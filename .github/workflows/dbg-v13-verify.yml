@@ -168,6 +168,8 @@ jobs:
           S "logcat -d | grep -iE 'bluetooth|rootcanal|IBluetoothHci|bt_stack' | tail -40"
           D "lshal 2>/dev/null | grep -i bluetooth; service list 2>/dev/null | grep -i bluetooth"
           D "logcat -d -b crash -t 400 | grep -iE 'Abort message|Cmdline' | tail -12"
+          echo "=== V13 BT CRASH BT ==="
+          D "logcat -d -b crash | grep -A45 'Cmdline: /vendor/bin/hw/android.hardware.bluetooth' | head -70"
           echo "=== V13 BT ==="
           S "logcat -d -b crash | grep -c 'Invalid address'"
           S "logcat -d -b crash | grep -iE 'bluetooth|rootcanal' | tail -12"
