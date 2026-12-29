@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           mkdir -p evidence /tmp/v5work /tmp/v5empty
           sudo apt-get update -y -qq
-          sudo apt-get install -y -qq adb jq busybox-static aapt apksigner >/dev/null
+          sudo apt-get install -y -qq adb jq busybox-static >/dev/null
           docker pull --quiet "$IMG_V4"
 
       - name: Download apps and verify hashes
@@ -65,22 +65,6 @@ jobs:
           docker exec bld /busybox sh -c 'rm -rf /system/product/app/Chrome && mkdir -p /system/product/app/Chrome /system/product/app/WebViewGoogle && ls -la /system/product/app | head -40'
           docker cp /tmp/v5work/chrome.apk bld:/system/product/app/Chrome/Chrome.apk
           docker cp /tmp/v5work/webview.apk bld:/system/product/app/WebViewGoogle/WebViewGoogle.apk
-          # WebView provider allowlist overlay: config_webview_packages with Google
-          # WebView first and AOSP WebView as the fallback (first valid provider wins).
-          FR=/tmp/v5work/framework-res.apk
-          docker cp bld:/system/framework/framework-res.apk "$FR" 2>/dev/null || docker cp bld:/system/system/framework/framework-res.apk "$FR"
-          ls -la "$FR"
-          mkdir -p /tmp/v5work/ov/res/xml
-          echo 'PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPG1hbmlmZXN0IHhtbG5zOmFuZHJvaWQ9Imh0dHA6Ly9zY2hlbWFzLmFuZHJvaWQuY29tL2Fway9yZXMvYW5kcm9pZCIKICAgIHBhY2thZ2U9ImNvbS56ZWxvZHJvaWQud2Vidmlldy5vdmVybGF5IgogICAgYW5kcm9pZDp2ZXJzaW9uQ29kZT0iMSIKICAgIGFuZHJvaWQ6dmVyc2lvbk5hbWU9IjEuMCI+CiAgICA8dXNlcy1zZGsgYW5kcm9pZDptaW5TZGtWZXJzaW9uPSIzNCIgYW5kcm9pZDp0YXJnZXRTZGtWZXJzaW9uPSIzNCIvPgogICAgPG92ZXJsYXkgYW5kcm9pZDp0YXJnZXRQYWNrYWdlPSJhbmRyb2lkIiBhbmRyb2lkOmlzU3RhdGljPSJ0cnVlIiBhbmRyb2lkOnByaW9yaXR5PSIxIi8+CiAgICA8YXBwbGljYXRpb24gYW5kcm9pZDpoYXNDb2RlPSJmYWxzZSIgYW5kcm9pZDpsYWJlbD0iWmVsb0Ryb2lkIFdlYlZpZXcgb3ZlcmxheSIvPgo8L21hbmlmZXN0Pg==' | base64 -d > /tmp/v5work/ov/AndroidManifest.xml
-          echo 'PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHdlYnZpZXdwcm92aWRlcnM+CiAgICA8d2Vidmlld3Byb3ZpZGVyIGRlc2NyaXB0aW9uPSJHb29nbGUgV2ViVmlldyIgcGFja2FnZU5hbWU9ImNvbS5nb29nbGUuYW5kcm9pZC53ZWJ2aWV3IiBhdmFpbGFibGVCeURlZmF1bHQ9InRydWUiPgogICAgPC93ZWJ2aWV3cHJvdmlkZXI+CiAgICA8d2Vidmlld3Byb3ZpZGVyIGRlc2NyaXB0aW9uPSJBbmRyb2lkIFdlYlZpZXciIHBhY2thZ2VOYW1lPSJjb20uYW5kcm9pZC53ZWJ2aWV3IiBhdmFpbGFibGVCeURlZmF1bHQ9InRydWUiPgogICAgPC93ZWJ2aWV3cHJvdmlkZXI+Cjwvd2Vidmlld3Byb3ZpZGVycz4=' | base64 -d > /tmp/v5work/ov/res/xml/config_webview_packages.xml
-          aapt package -f -M /tmp/v5work/ov/AndroidManifest.xml -S /tmp/v5work/ov/res -I "$FR" -F /tmp/v5work/ZeloWebViewOverlay-unsigned.apk
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/v5work/ovkey.pem -out /tmp/v5work/ovcert.pem -days 3650 -subj "/CN=ZeloDroid WebView Overlay" 2>/dev/null
-          openssl pkcs8 -topk8 -inform PEM -outform DER -in /tmp/v5work/ovkey.pem -out /tmp/v5work/ovkey.pk8 -nocrypt
-          apksigner sign --key /tmp/v5work/ovkey.pk8 --cert /tmp/v5work/ovcert.pem --min-sdk-version 34 --out /tmp/v5work/ZeloWebViewOverlay.apk /tmp/v5work/ZeloWebViewOverlay-unsigned.apk
-          apksigner verify --verbose /tmp/v5work/ZeloWebViewOverlay.apk | head -5
-          docker exec bld /busybox sh -c 'mkdir -p /system/product/overlay/ZeloWebViewOverlay'
-          docker cp /tmp/v5work/ZeloWebViewOverlay.apk bld:/system/product/overlay/ZeloWebViewOverlay/ZeloWebViewOverlay.apk
-          docker exec bld /busybox sh -c 'chmod 0644 /system/product/overlay/ZeloWebViewOverlay/ZeloWebViewOverlay.apk; ls -la /system/product/overlay/ZeloWebViewOverlay'
           docker exec bld /busybox sh -c 'chmod 0644 /system/product/app/Chrome/Chrome.apk /system/product/app/WebViewGoogle/WebViewGoogle.apk; sync; ls -la /system/product/app/Chrome /system/product/app/WebViewGoogle'
           docker exec bld /busybox rm -f /busybox
           docker commit bld zelodroid/redroid:14-v5-raw >/dev/null
@@ -169,8 +153,6 @@ jobs:
           adb -s 127.0.0.1:5555 shell cmd webviewupdate set-webview-implementation com.google.android.webview 2>&1 | tr -d '\r' | tee evidence/webview-set.txt || true
           sleep 3
           adb -s 127.0.0.1:5555 shell dumpsys webviewupdate | grep -E "Current WebView package|Valid package|not installed|is not" | tr -d '\r' | tee evidence/webviewupdate-after.txt
-          echo "--- overlay + webview logcat ---"
-          adb -s 127.0.0.1:5555 shell "logcat -d | grep -iE 'zelodroid.webview|idmap|OverlayManager|webviewupdate' | tail -15" | tr -d '\r' | tee evidence/overlay-logcat.txt || true
           echo "=== GMS dynamite tells ==="
           timeout 10 adb -s 127.0.0.1:5555 shell logcat -d 2>/dev/null | grep -c -E "Invalid GmsCore APK" > evidence/dynamite.txt || true
           cat evidence/dynamite.txt
