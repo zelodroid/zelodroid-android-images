@@ -1,8 +1,8 @@
 name: Golden-v5 overlay crash diag 2 - PackageManager warning lines
 
-# Boots the overlay golden-v5 image (ecb96fd9), waits ~75 s for the first
-# SystemServer crash cycle and dumps the PackageManager / framework warning
-# lines plus the system file listings (framework-res.apk md5, overlay dir).
+# Boots the overlay golden-v5 image (ecb96fd9), waits for the first SystemServer
+# crash cycle and dumps the PackageManager / framework warning lines plus the
+# system file listings (framework-res.apk md5, overlay dir).
 # workflow_dispatch only; no inputs.
 
 on:
@@ -45,15 +45,15 @@ jobs:
           t0=$(date +%s)
           for i in $(seq 1 25); do
             sleep 3
-            c=$(timeout 8 docker exec rd /system/bin/sh -c "logcat -d -b crash -t 5 2>/dev/null | grep -c 'FATAL EXCEPTION IN SYSTEM PROCESS'" 2>/dev/null | tr -d '\r' || true)
+            c=$(timeout 8 docker exec rd /system/bin/sh -c 'logcat -d -b crash 2>/dev/null | grep -c "FATAL EXCEPTION IN SYSTEM PROCESS"' 2>/dev/null | tr -d '\r' || true)
             if [ "$i" -ge 8 ] && [ "${c:-0}" != "0" ]; then echo "first crash seen at $(( $(date +%s) - t0 ))s (count $c)"; break; fi
           done
           echo "=== warnings ==="
-          timeout 20 docker exec rd /system/bin/sh -c "logcat -d | grep -viE 'AndroidRuntime|chatty|ActivityTaskManager' | grep -iE 'package|framework|fail|warn|corrupt|zelo|overlay|resource|pars' | head -120" 2>&1 | tr -d '\r' | head -120
+          timeout 20 docker exec rd /system/bin/sh -c 'logcat -d -b main -b system | grep -viE "AndroidRuntime|chatty|ActivityTaskManager|systemd|kernel" | grep -E "PackageManager|PackageParser|ParsingPackage|InitApps|Failed to|failed to|Zelo|zelodroid" | head -100' 2>&1 | tr -d '\r' | head -100
           echo "=== crash head ==="
-          timeout 15 docker exec rd /system/bin/sh -c "logcat -d -b crash -t 200 | grep -E 'FATAL|IllegalState|Failed|Exception' | head -12" 2>&1 | tr -d '\r' | head -12
+          timeout 15 docker exec rd /system/bin/sh -c 'logcat -d -b crash -t 300 | grep -E "FATAL EXCEPTION|IllegalState|Failed to" | head -12' 2>&1 | tr -d '\r' | head -12
           echo "=== files ==="
-          timeout 15 docker exec rd /system/bin/sh -c "ls -la /system/framework/framework-res.apk /system/framework/ | head -20; echo ---; ls -la /system/product/overlay/ /system/product/overlay/ZeloWebViewOverlay/; echo ---; md5sum /system/framework/framework-res.apk /system/product/overlay/ZeloWebViewOverlay/ZeloWebViewOverlay.apk" 2>&1 | tr -d '\r' | head -40
+          timeout 15 docker exec rd /system/bin/sh -c 'ls -la /system/product/overlay/ | grep -i zelo; ls -la /system/product/overlay/ZeloWebViewOverlay/ 2>&1; md5sum /system/framework/framework-res.apk /system/product/overlay/ZeloWebViewOverlay/ZeloWebViewOverlay.apk 2>&1' 2>&1 | tr -d '\r' | head -20
           docker rm -f rd >/dev/null 2>&1 || true
           docker volume rm -f rd_data >/dev/null 2>&1 || true
           echo "=== CRASHDIAG2 DONE ==="
