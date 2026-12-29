@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           mkdir -p evidence /tmp/v5work /tmp/v5empty
           sudo apt-get update -y -qq
-          sudo apt-get install -y -qq adb jq >/dev/null
+          sudo apt-get install -y -qq adb jq busybox-static >/dev/null
           docker pull --quiet "$IMG_V4"
 
       - name: Download apps and verify hashes
@@ -56,18 +56,23 @@ jobs:
           EP=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMG_V4")
           CM=$(docker image inspect --format '{{json .Config.Cmd}}' "$IMG_V4")
           echo "v4 entrypoint=$EP cmd=$CM" | tee evidence/orig-config.txt
-          cid=$(docker run -d --entrypoint /system/bin/sh "$IMG_V4" -c 'sleep 3000')
-          echo "builder cid=$cid"
-          docker exec "$cid" /system/bin/sh -c 'rm -rf /system/product/app/Chrome && mkdir -p /system/product/app/Chrome /system/product/app/WebViewGoogle && ls -la /system/product/app | head -40'
-          docker cp /tmp/v5work/chrome.apk "$cid:/system/product/app/Chrome/Chrome.apk"
-          docker cp /tmp/v5work/webview.apk "$cid:/system/product/app/WebViewGoogle/WebViewGoogle.apk"
-          docker exec "$cid" /system/bin/sh -c 'chmod 0644 /system/product/app/Chrome/Chrome.apk /system/product/app/WebViewGoogle/WebViewGoogle.apk; sync; ls -la /system/product/app/Chrome /system/product/app/WebViewGoogle'
-          docker commit "$cid" zelodroid/redroid:14-v5-raw >/dev/null
-          docker rm -f "$cid" >/dev/null
+          # /system/bin/sh cannot start before init populates the apex/linker mounts, so
+          # the builder container keeps itself alive with a static busybox binary
+          # copied into its writable layer first.
+          docker create --name bld --entrypoint /busybox "$IMG_V4" sleep 3000 >/dev/null
+          docker cp /bin/busybox bld:/busybox
+          docker start bld >/dev/null
+          docker exec bld /busybox sh -c 'rm -rf /system/product/app/Chrome && mkdir -p /system/product/app/Chrome /system/product/app/WebViewGoogle && ls -la /system/product/app | head -40'
+          docker cp /tmp/v5work/chrome.apk bld:/system/product/app/Chrome/Chrome.apk
+          docker cp /tmp/v5work/webview.apk bld:/system/product/app/WebViewGoogle/WebViewGoogle.apk
+          docker exec bld /busybox sh -c 'chmod 0644 /system/product/app/Chrome/Chrome.apk /system/product/app/WebViewGoogle/WebViewGoogle.apk; sync; ls -la /system/product/app/Chrome /system/product/app/WebViewGoogle'
+          docker exec bld /busybox rm -f /busybox
+          docker commit bld zelodroid/redroid:14-v5-raw >/dev/null
+          docker rm -f bld >/dev/null
           {
             echo "FROM zelodroid/redroid:14-v5-raw"
             if [ "$EP" != "null" ]; then echo "ENTRYPOINT $EP"; else echo "ENTRYPOINT []"; fi
-            if [ "$CM" != "null" ]; then echo "CMD $CM"; fi
+            if [ "$CM" != "null" ]; then echo "CMD $CM"; else echo "CMD []"; fi
           } > /tmp/v5empty/Dockerfile
           cat /tmp/v5empty/Dockerfile
           docker build -q -f /tmp/v5empty/Dockerfile -t zelodroid/redroid:14-v5 /tmp/v5empty
