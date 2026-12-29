@@ -1,0 +1,186 @@
+name: P6b browser fingerprint probe (platform / UA-CH / WebGL, golden-v4 + template v3)
+
+# Answers P6b: what do Chrome and the system WebView actually report on the
+# ZeloDroid Android 14 device (navigator.platform, user agent, UA-CH
+# high-entropy values, WebGL vendor/renderer), and which ABI/version the
+# Chrome and WebView packages really are.
+#
+# Self-contained: probe.html / serve.py / tap.py are embedded below as
+# base64. Drop this file into zelodroid/zelodroid-android-images
+# .github/workflows/ and dispatch it (workflow_dispatch only; no inputs).
+#
+# How results come back: the runner serves probe.html on 127.0.0.1:8099,
+# `adb reverse tcp:8099 tcp:8099` exposes it to the device as
+# http://127.0.0.1:8099 (a secure context, so getHighEntropyValues works).
+# The page POSTs its JSON dump to /log and the runner prints every dump
+# under "=== PROBE LOGS ===" in the job log.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
+  TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v3.tar.gz
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep (image, gateway, binder slot, lab)
+        run: |
+          set -euo pipefail
+          mkdir -p dbg/gateway
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq >/dev/null
+          docker pull --quiet "$IMG"
+          docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
+          printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
+
+      - name: Stage C2 worker identity + boot
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          docker volume create dbgvol >/dev/null
+          docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
+            sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
+          rm -f /tmp/tpl.tar
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 "$STAGEURL" -o /tmp/stage.tar.gz
+          rm -rf /tmp/stage && mkdir -p /tmp/stage && tar -xzf /tmp/stage.tar.gz -C /tmp/stage
+          docker run --rm --network none -v dbgvol:/data -v /tmp/stage:/stage:ro ubuntu:24.04 sh -ec 'set -e
+          mkdir -p /data/adb/modules /data/adb/zelodroid /data/adb/zelosensor
+          rm -rf /data/adb/modules/zelodroid_identity
+          cp -a /stage/module /data/adb/modules/zelodroid_identity
+          rm -f /data/adb/modules/zelodroid_identity/proxy.conf
+          for d in playintegrityfix playintegrityfork; do mkdir -p /data/adb/modules/$d; cp /stage/pif/custom.pif.prop /data/adb/modules/$d/custom.pif.prop; done
+          cp /stage/sensors.json /data/adb/zelosensor/config.json
+          cp /stage/location.conf /data/adb/zelodroid/location.conf
+          cp /stage/sms.conf /data/adb/zelodroid/sms.conf
+          mkdir -p /data/adb/modules/devicespooflab/config
+          touch /data/adb/modules/devicespooflab/config/boot_guard_off
+          rm -rf /data/adb/modules/zelodroid_selinux /data/adb/modules/zelodroid_telephony /data/adb/modules/zelodroid_nfc
+          cp -a /stage/selinux-module /data/adb/modules/zelodroid_selinux
+          cp -a /stage/telephony-module /data/adb/modules/zelodroid_telephony
+          cp -a /stage/nfc-module /data/adb/modules/zelodroid_nfc
+          chmod 0755 /data/adb/modules/zelodroid_identity/*.sh /data/adb/modules/zelodroid_selinux/*.sh /data/adb/modules/zelodroid_selinux/system/bin/getenforce
+          chmod 0644 /data/adb/modules/zelodroid_identity/module.prop /data/adb/modules/zelodroid_identity/system.prop /data/adb/modules/zelodroid_identity/kernel-version /data/adb/modules/zelodroid_identity/kernel-release
+          rm -f /data/adb/zelodroid/identity.applied
+          echo identity-staged'
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys'
+          PID_=11111111-1111-4111-8111-111111111111
+          docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
+            --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
+            -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
+            zelodroid-provider-gateway:session >/dev/null
+          docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
+            --cpus 4 --memory 6g --network none \
+            -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
+            -v /var/lib/fleet/binderfs/1/binder:/dev/binder \
+            -v /var/lib/fleet/binderfs/1/hwbinder:/dev/hwbinder \
+            -v /var/lib/fleet/binderfs/1/vndbinder:/dev/vndbinder \
+            "$IMG" androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_fps=30 androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.1.1 \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 >/dev/null
+          GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH"
+          adb kill-server >/dev/null 2>&1 || true
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "gateway port=$PORT"
+          ok=0
+          for i in $(seq 1 30); do
+            timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+            echo "t=$(( i * 5 ))s adb=[$a]"
+            [ "$a" = "1" ] && { ok=1; break; }
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "BOOT FAILED"; exit 1; fi
+          echo "boot completed at $(( $(date +%s) - t0 ))s"
+          sleep 15
+          for i in 1 2 3 4 5 6 7 8; do
+            ap=$(docker exec p1 /system/bin/sh -c 'cat /data/adb/zelodroid/identity.applied 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
+            echo "identity.applied=[$ap]"
+            [ -n "$ap" ] && break
+            sleep 5
+          done
+          echo "model=[$(timeout 6 adb -s "$PORT" shell getprop ro.product.model | tr -d '\r')]"
+
+      - name: P6b browser fingerprint probe
+        run: |
+          set +e
+          set +o pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
+          D() { timeout 30 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
+          mkdir -p /tmp/p6b/logs /tmp/p6b/www
+          echo 'PCFkb2N0eXBlIGh0bWw+CjxodG1sPjxoZWFkPjxtZXRhIGNoYXJzZXQ9InV0Zi04Ij48dGl0bGU+cDZiLXByb2JlPC90aXRsZT48L2hlYWQ+Cjxib2R5PjxwcmUgaWQ9Im8iPnJ1bm5pbmcuLi48L3ByZT4KPHNjcmlwdD4KKGFzeW5jICgpID0+IHsKICBjb25zdCBzcmMgPSBuZXcgVVJMU2VhcmNoUGFyYW1zKGxvY2F0aW9uLnNlYXJjaCkuZ2V0KCdzcmMnKSB8fCAnJzsKICBjb25zdCBvdXQgPSB7IHNyYzogc3JjLCBocmVmOiBsb2NhdGlvbi5ocmVmLCBzZWN1cmVDb250ZXh0OiB3aW5kb3cuaXNTZWN1cmVDb250ZXh0IH07CiAgdHJ5IHsKICAgIG91dC51YSA9IG5hdmlnYXRvci51c2VyQWdlbnQ7CiAgICBvdXQuYXBwVmVyc2lvbiA9IG5hdmlnYXRvci5hcHBWZXJzaW9uOwogICAgb3V0LnBsYXRmb3JtID0gbmF2aWdhdG9yLnBsYXRmb3JtOwogICAgb3V0LnZlbmRvciA9IG5hdmlnYXRvci52ZW5kb3I7CiAgICBvdXQucHJvZHVjdCA9IG5hdmlnYXRvci5wcm9kdWN0OwogICAgb3V0LmhhcmR3YXJlQ29uY3VycmVuY3kgPSBuYXZpZ2F0b3IuaGFyZHdhcmVDb25jdXJyZW5jeTsKICAgIG91dC5kZXZpY2VNZW1vcnkgPSBuYXZpZ2F0b3IuZGV2aWNlTWVtb3J5OwogICAgb3V0Lm1heFRvdWNoUG9pbnRzID0gbmF2aWdhdG9yLm1heFRvdWNoUG9pbnRzOwogICAgb3V0Lmxhbmd1YWdlID0gbmF2aWdhdG9yLmxhbmd1YWdlOwogICAgb3V0Lmxhbmd1YWdlcyA9IG5hdmlnYXRvci5sYW5ndWFnZXM7CiAgICBvdXQud2ViZHJpdmVyID0gbmF2aWdhdG9yLndlYmRyaXZlcjsKICAgIG91dC5oYXNXaW5kb3dDaHJvbWUgPSB0eXBlb2Ygd2luZG93LmNocm9tZSAhPT0gJ3VuZGVmaW5lZCcgJiYgISF3aW5kb3cuY2hyb21lOwogICAgb3V0LnVzZXJBZ2VudERhdGEgPSBudWxsOwogICAgY29uc3QgdWFkID0gbmF2aWdhdG9yLnVzZXJBZ2VudERhdGE7CiAgICBpZiAodWFkKSB7CiAgICAgIG91dC51c2VyQWdlbnREYXRhID0geyBicmFuZHM6IHVhZC5icmFuZHMsIG1vYmlsZTogdWFkLm1vYmlsZSwgcGxhdGZvcm06IHVhZC5wbGF0Zm9ybSB9OwogICAgICB0cnkgewogICAgICAgIG91dC5oaWdoRW50cm9weSA9IGF3YWl0IHVhZC5nZXRIaWdoRW50cm9weVZhbHVlcyhbCiAgICAgICAgICAnYXJjaGl0ZWN0dXJlJywgJ2JpdG5lc3MnLCAnZm9ybUZhY3RvcnMnLCAnZnVsbFZlcnNpb25MaXN0JywKICAgICAgICAgICdtb2RlbCcsICdwbGF0Zm9ybVZlcnNpb24nLCAndWFGdWxsVmVyc2lvbicsICd3b3c2NCcKICAgICAgICBdKTsKICAgICAgfSBjYXRjaCAoZSkgeyBvdXQuaGlnaEVudHJvcHlFcnJvciA9IFN0cmluZyhlKTsgfQogICAgfQogICAgb3V0LnNjcmVlbiA9IHsgdzogc2NyZWVuLndpZHRoLCBoOiBzY3JlZW4uaGVpZ2h0LCBhdzogc2NyZWVuLmF2YWlsV2lkdGgsIGFoOiBzY3JlZW4uYXZhaWxIZWlnaHQsIGRwcjogd2luZG93LmRldmljZVBpeGVsUmF0aW8sIGRlcHRoOiBzY3JlZW4uY29sb3JEZXB0aCB9OwogICAgb3V0LndpbmRvdyA9IHsgaXc6IHdpbmRvdy5pbm5lcldpZHRoLCBpaDogd2luZG93LmlubmVySGVpZ2h0IH07CiAgICBvdXQudGltZXpvbmUgPSBJbnRsLkRhdGVUaW1lRm9ybWF0KCkucmVzb2x2ZWRPcHRpb25zKCkudGltZVpvbmU7CiAgICBvdXQubG9jYWxlID0gSW50bC5EYXRlVGltZUZvcm1hdCgpLnJlc29sdmVkT3B0aW9ucygpLmxvY2FsZTsKICAgIHRyeSB7CiAgICAgIGNvbnN0IGMgPSBkb2N1bWVudC5jcmVhdGVFbGVtZW50KCdjYW52YXMnKTsKICAgICAgY29uc3QgZ2wgPSBjLmdldENvbnRleHQoJ3dlYmdsMicpIHx8IGMuZ2V0Q29udGV4dCgnd2ViZ2wnKTsKICAgICAgaWYgKGdsKSB7CiAgICAgICAgY29uc3QgZXh0ID0gZ2wuZ2V0RXh0ZW5zaW9uKCdXRUJHTF9kZWJ1Z19yZW5kZXJlcl9pbmZvJyk7CiAgICAgICAgb3V0LndlYmdsID0gewogICAgICAgICAgdmVyc2lvbjogZ2wuZ2V0UGFyYW1ldGVyKGdsLlZFUlNJT04pLAogICAgICAgICAgdmVuZG9yOiBnbC5nZXRQYXJhbWV0ZXIoZ2wuVkVORE9SKSwKICAgICAgICAgIHJlbmRlcmVyOiBnbC5nZXRQYXJhbWV0ZXIoZ2wuUkVOREVSRVIpLAogICAgICAgICAgdW5tYXNrZWRWZW5kb3I6IGV4dCA/IGdsLmdldFBhcmFtZXRlcihleHQuVU5NQVNLRURfVkVORE9SX1dFQkdMKSA6IG51bGwsCiAgICAgICAgICB1bm1hc2tlZFJlbmRlcmVyOiBleHQgPyBnbC5nZXRQYXJhbWV0ZXIoZXh0LlVOTUFTS0VEX1JFTkRFUkVSX1dFQkdMKSA6IG51bGwsCiAgICAgICAgICBzaGFkaW5nTGFuZ3VhZ2U6IGdsLmdldFBhcmFtZXRlcihnbC5TSEFESU5HX0xBTkdVQUdFX1ZFUlNJT04pCiAgICAgICAgfTsKICAgICAgfSBlbHNlIHsgb3V0LndlYmdsID0gJ25vLWNvbnRleHQnOyB9CiAgICB9IGNhdGNoIChlKSB7IG91dC53ZWJnbEVycm9yID0gU3RyaW5nKGUpOyB9CiAgfSBjYXRjaCAoZSkgeyBvdXQuZXJyb3IgPSBTdHJpbmcoKGUgJiYgZS5zdGFjaykgfHwgZSk7IH0KICBjb25zdCBib2R5ID0gSlNPTi5zdHJpbmdpZnkob3V0LCBudWxsLCAxKTsKICBkb2N1bWVudC5nZXRFbGVtZW50QnlJZCgnbycpLnRleHRDb250ZW50ID0gYm9keTsKICBjb25zdCBxID0gJy9sb2c/c3JjPScgKyBlbmNvZGVVUklDb21wb25lbnQob3V0LnNyYyB8fCAndW5rbm93bicpOwogIHRyeSB7IGF3YWl0IGZldGNoKHEsIHsgbWV0aG9kOiAnUE9TVCcsIGJvZHk6IGJvZHksIGhlYWRlcnM6IHsgJ2NvbnRlbnQtdHlwZSc6ICdhcHBsaWNhdGlvbi9qc29uJyB9IH0pOyB9IGNhdGNoIChlKSB7fQogIHRyeSB7IGlmIChuYXZpZ2F0b3Iuc2VuZEJlYWNvbikgbmF2aWdhdG9yLnNlbmRCZWFjb24ocSArICcmYmVhY29uPTEnLCBib2R5KTsgfSBjYXRjaCAoZSkge30KfSkoKTsKPC9zY3JpcHQ+CjwvYm9keT48L2h0bWw+Cg==' | base64 -d > /tmp/p6b/www/probe.html
+          echo 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJUaW55IGxvb3BiYWNrIEhUVFAgc2VydmVyIGZvciB0aGUgUDZiIGJyb3dzZXIgZmluZ2VycHJpbnQgcHJvYmUuCgpTZXJ2ZXMgcHJvYmUuaHRtbCBmcm9tIHRoaXMgZGlyZWN0b3J5IGFuZCBzdG9yZXMgZXZlcnkgUE9TVGVkIEpTT04gYm9keSBpbgpQNkJfTE9HX0RJUiAoZGVmYXVsdCAvdG1wL3A2Yi9sb2dzKS4gVGhlIGxhYiB3b3JrZmxvdyByZWFjaGVzIGl0IGZyb20gdGhlCmRldmljZSB0aHJvdWdoIGBhZGIgcmV2ZXJzZSB0Y3A6ODA5OSB0Y3A6ODA5OWA7IGh0dHA6Ly8xMjcuMC4wLjEgaXMgYQpzZWN1cmUgY29udGV4dCwgc28gbmF2aWdhdG9yLnVzZXJBZ2VudERhdGEuZ2V0SGlnaEVudHJvcHlWYWx1ZXMoKSB3b3Jrcy4KIiIiCmltcG9ydCBodHRwLnNlcnZlcgppbXBvcnQgb3MKaW1wb3J0IHNvY2tldHNlcnZlcgppbXBvcnQgc3lzCmltcG9ydCB0aW1lCmltcG9ydCB1cmxsaWIucGFyc2UKClBPUlQgPSBpbnQoc3lzLmFyZ3ZbMV0pIGlmIGxlbihzeXMuYXJndikgPiAxIGVsc2UgODA5OQpST09UID0gb3MucGF0aC5kaXJuYW1lKG9zLnBhdGguYWJzcGF0aChfX2ZpbGVfXykpCk9VVCA9IG9zLmVudmlyb24uZ2V0KCJQNkJfTE9HX0RJUiIsICIvdG1wL3A2Yi9sb2dzIikKb3MubWFrZWRpcnMoT1VULCBleGlzdF9vaz1UcnVlKQoKCmNsYXNzIEhhbmRsZXIoaHR0cC5zZXJ2ZXIuU2ltcGxlSFRUUFJlcXVlc3RIYW5kbGVyKToKICAgIGRlZiBfX2luaXRfXyhzZWxmLCAqYSwgKiprKToKICAgICAgICBzdXBlcigpLl9faW5pdF9fKCphLCBkaXJlY3Rvcnk9Uk9PVCwgKiprKQoKICAgIGRlZiBsb2dfbWVzc2FnZShzZWxmLCBmbXQsICphcmdzKToKICAgICAgICBwYXNzCgogICAgZGVmIGRvX1BPU1Qoc2VsZik6CiAgICAgICAgdSA9IHVybGxpYi5wYXJzZS51cmxwYXJzZShzZWxmLnBhdGgpCiAgICAgICAgc3JjID0gKHVybGxpYi5wYXJzZS5wYXJzZV9xcyh1LnF1ZXJ5KS5nZXQoInNyYyIpIG9yIFsidW5rbm93biJdKVswXQogICAgICAgIHNyYyA9ICIiLmpvaW4oY2ggZm9yIGNoIGluIHNyYyBpZiBjaC5pc2FsbnVtKCkgb3IgY2ggaW4gIi1fLiIpIG9yICJ1bmtub3duIgogICAgICAgIG4gPSBpbnQoc2VsZi5oZWFkZXJzLmdldCgiY29udGVudC1sZW5ndGgiKSBvciAwKQogICAgICAgIGJvZHkgPSBzZWxmLnJmaWxlLnJlYWQobWluKG4sIDI2MjE0NCkpLmRlY29kZSgidXRmLTgiLCAicmVwbGFjZSIpCiAgICAgICAgdHMgPSB0aW1lLnN0cmZ0aW1lKCIlSCVNJVMiKQogICAgICAgIHBhdGggPSBvcy5wYXRoLmpvaW4oT1VULCAiJXMtJXMuanNvbiIgJSAodHMsIHNyYykpCiAgICAgICAgd2l0aCBvcGVuKHBhdGgsICJ3IiwgZW5jb2Rpbmc9InV0Zi04IikgYXMgZjoKICAgICAgICAgICAgZi53cml0ZShib2R5KQogICAgICAgIHByaW50KCJQNkJfTE9HICVzICVzICVzIiAlICh0cywgc3JjLCBwYXRoKSwgZmx1c2g9VHJ1ZSkKICAgICAgICBzZWxmLnNlbmRfcmVzcG9uc2UoMjA0KQogICAgICAgIHNlbGYuZW5kX2hlYWRlcnMoKQoKCnNvY2tldHNlcnZlci5UaHJlYWRpbmdUQ1BTZXJ2ZXIuYWxsb3dfcmV1c2VfYWRkcmVzcyA9IFRydWUKd2l0aCBzb2NrZXRzZXJ2ZXIuVGhyZWFkaW5nVENQU2VydmVyKCgiMTI3LjAuMC4xIiwgUE9SVCksIEhhbmRsZXIpIGFzIHNydjoKICAgIHByaW50KCJwNmIgcHJvYmUgc2VydmVyIG9uIDEyNy4wLjAuMTolZCByb290PSVzIG91dD0lcyIgJSAoUE9SVCwgUk9PVCwgT1VUKSwgZmx1c2g9VHJ1ZSkKICAgIHNydi5zZXJ2ZV9mb3JldmVyKCkK' | base64 -d > /tmp/p6b/www/serve.py
+          echo 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJUYXAgdGhyb3VnaCBmaXJzdC1ydW4gZGlhbG9ncyAoQ2hyb21lIHdlbGNvbWUsIHNpZ24taW4gcHJvbXB0KSB2aWEgdWlhdXRvbWF0b3IuCgpVc2FnZTogcHl0aG9uMyB0YXAucHkgPGFkYi1zZXJpYWw+IFttYXhfcm91bmRzXQpSZWFkcyBgdWlhdXRvbWF0b3IgZHVtcGAgWE1MIG9uIHRoZSBkZXZpY2UgYW5kIHRhcHMgdGhlIGNlbnRyZSBvZiB0aGUgZmlyc3QKbm9kZSB3aG9zZSB0ZXh0IG1hdGNoZXMgYSBrbm93biBkaXNtaXNzIGxhYmVsLiBTYWZlIHRvIHJ1biB3aGVuIG5vIGRpYWxvZyBpcwpzaG93biAoZG9lcyBub3RoaW5nKS4iIiIKaW1wb3J0IHJlCmltcG9ydCBzdWJwcm9jZXNzCmltcG9ydCBzeXMKaW1wb3J0IHRpbWUKaW1wb3J0IHhtbC5ldHJlZS5FbGVtZW50VHJlZSBhcyBFVAoKUE9SVCA9IHN5cy5hcmd2WzFdClJPVU5EUyA9IGludChzeXMuYXJndlsyXSkgaWYgbGVuKHN5cy5hcmd2KSA+IDIgZWxzZSA2CkFEQiA9IFsiYWRiIiwgIi1zIiwgUE9SVCwgInNoZWxsIl0KTEFCRUxTID0gWwogICAgIkFjY2VwdCAmIGNvbnRpbnVlIiwgIlVzZSB3aXRob3V0IGFuIGFjY291bnQiLCAiVXNlIHdpdGhvdXQgYWNjb3VudCIsCiAgICAiTm8gdGhhbmtzIiwgIk5vLCB0aGFua3MiLCAiQ29udGludWUiLCAiR290IGl0IiwgIk5leHQiLCAiU2tpcCIsCl0KCgpkZWYgc2goY21kKToKICAgIHJldHVybiBzdWJwcm9jZXNzLnJ1bihBREIgKyBbY21kXSwgY2FwdHVyZV9vdXRwdXQ9VHJ1ZSwgdGV4dD1UcnVlLCB0aW1lb3V0PTQwKQoKCmZvciBfIGluIHJhbmdlKFJPVU5EUyk6CiAgICBzaCgidWlhdXRvbWF0b3IgZHVtcCAvc2RjYXJkL3A2Yi11aS54bWwgPi9kZXYvbnVsbCAyPiYxIikKICAgIHhtbCA9IHNoKCJjYXQgL3NkY2FyZC9wNmItdWkueG1sIikuc3Rkb3V0CiAgICBpZiAiPD94bWwiIGluIHhtbDoKICAgICAgICB4bWwgPSB4bWxbeG1sLmZpbmQoIjw/eG1sIik6XQogICAgZWxzZToKICAgICAgICBicmVhawogICAgdHJ5OgogICAgICAgIHJvb3QgPSBFVC5mcm9tc3RyaW5nKHhtbCkKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgYnJlYWsKICAgIGhpdCA9IE5vbmUKICAgIGZvciBub2RlIGluIHJvb3QuaXRlcigibm9kZSIpOgogICAgICAgIHRleHQgPSAobm9kZS5nZXQoInRleHQiKSBvciAiIikuc3RyaXAoKQogICAgICAgIGlmIHRleHQgaW4gTEFCRUxTOgogICAgICAgICAgICBoaXQgPSBub2RlCiAgICAgICAgICAgIGJyZWFrCiAgICBpZiBoaXQgaXMgTm9uZToKICAgICAgICBicmVhawogICAgbSA9IHJlLm1hdGNoKHIiXFsoXGQrKSwoXGQrKVxdXFsoXGQrKSwoXGQrKVxdIiwgaGl0LmdldCgiYm91bmRzIikgb3IgIiIpCiAgICBpZiBub3QgbToKICAgICAgICBicmVhawogICAgeDEsIHkxLCB4MiwgeTIgPSBtYXAoaW50LCBtLmdyb3VwcygpKQogICAgcHJpbnQoInA2Yi10YXAgJXIgJXMgLT4gKCVkLCVkKSIgJSAoaGl0LmdldCgidGV4dCIpLCBoaXQuZ2V0KCJib3VuZHMiKSwgKHgxICsgeDIpIC8vIDIsICh5MSArIHkyKSAvLyAyKSwgZmx1c2g9VHJ1ZSkKICAgIHNoKCJpbnB1dCB0YXAgJWQgJWQiICUgKCh4MSArIHgyKSAvLyAyLCAoeTEgKyB5MikgLy8gMikpCiAgICB0aW1lLnNsZWVwKDIpCnByaW50KCJwNmItdGFwIGRvbmUiLCBmbHVzaD1UcnVlKQo=' | base64 -d > /tmp/p6b/tap.py
+
+          echo "=== PROPS (identity read-back) ==="
+          for p in ro.product.manufacturer ro.product.brand ro.product.model ro.product.device ro.build.version.release ro.build.version.sdk ro.build.version.codename ro.build.type ro.debuggable ro.product.cpu.abi ro.product.cpu.abilist ro.product.cpu.abilist32 ro.product.cpu.abilist64 ro.build.fingerprint; do
+            echo "$p=[$(S getprop $p)]"
+          done
+          echo "=== uname (container) ==="
+          D 'uname -a; uname -m'
+          echo "=== CHROME PACKAGE ==="
+          S dumpsys package com.android.chrome | grep -E "versionCode|versionName|minSdk|targetSdk|primaryCpuAbi|secondaryCpuAbi|codePath|splits\[|legacyCpuAbi|nativeLibraryDir" | head -20
+          echo "=== WEBVIEW STATE ==="
+          S dumpsys webviewupdate | head -14
+          echo "=== WEBVIEW SHELL PKG ==="
+          S dumpsys package org.chromium.webview_shell | grep -E "versionCode|versionName|primaryCpuAbi|codePath" | head -6
+          echo "=== GOOGLE APP PKG (in-app WebView host) ==="
+          S dumpsys package com.google.android.googlequicksearchbox | grep -E "versionName|primaryCpuAbi|codePath" | head -4
+
+          P6B_LOG_DIR=/tmp/p6b/logs nohup python3 /tmp/p6b/www/serve.py 8099 > /tmp/p6b/serve.log 2>&1 &
+          sleep 1
+          cat /tmp/p6b/serve.log
+          adb -s "$PORT" reverse tcp:8099 tcp:8099
+
+          echo "=== CHROME LAUNCH (cold, first run may show a welcome card) ==="
+          S am force-stop com.android.chrome
+          S am start -W -a android.intent.action.VIEW -d "http://127.0.0.1:8099/probe.html?src=chrome" -n com.android.chrome/com.google.android.apps.chrome.Main | head -8
+          sleep 6
+          python3 /tmp/p6b/tap.py "$PORT"
+          sleep 15
+          echo "chrome_pid=$(S pidof com.android.chrome)"
+          echo "--- chrome logcat ---"
+          S "logcat -d -t 1500 | grep -iE 'chromium|cr_|com.android.chrome' | tail -25"
+          echo "--- chrome crash buffer ---"
+          S "logcat -d -b crash -t 100 | tail -50"
+
+          echo "=== WEBVIEW SHELL LAUNCH (stage disables it; re-enable for the probe) ==="
+          S pm enable org.chromium.webview_shell
+          S am force-stop org.chromium.webview_shell
+          S am start -W -a android.intent.action.VIEW -d "http://127.0.0.1:8099/probe.html?src=wvshell" -n org.chromium.webview_shell/org.chromium.webview_shell.WebViewBrowserActivity | head -8
+          sleep 12
+          python3 /tmp/p6b/tap.py "$PORT"
+          sleep 6
+          echo "wvshell_pid=$(S pidof org.chromium.webview_shell)"
+          echo "--- webview logcat ---"
+          S "logcat -d -t 1500 | grep -iE 'chromium|webview' | tail -20"
+
+          echo "=== PROBE LOGS ==="
+          for f in /tmp/p6b/logs/*.json; do
+            if [ -f "$f" ]; then echo "--- $f"; cat "$f"; echo; fi
+          done
+          echo "=== SERVE LOG ==="
+          cat /tmp/p6b/serve.log
+          echo "=== P6B PROBE DONE ==="
