@@ -233,7 +233,11 @@ jobs:
           S "cmd wifi status 2>&1 | head -10"
           echo "--- logcat wifi-mock ---"
           S "logcat -d -s wifi-mock | tail -140"
-          D 'cat /data/adb/zelodroid/wifi-mock.log 2>&1 | tail -30'
+          echo "--- wifi-mock disk log ---"
+          D 'cat /data/adb/zelodroid/wifi-mock.log 2>&1 | tail -100'
+          echo "--- crash buffer / fatal ---"
+          S "logcat -d -b crash | tail -60"
+          S "logcat -d | grep -iE 'FATAL EXCEPTION|BadParcelable|AndroidRuntime' | tail -30"
           echo "--- logcat wifi framework ---"
           S "logcat -d | grep -iE 'WifiHalAidlImpl|WifiVendorHal|HalDeviceManager|WifiChipAidlImpl|WifiStaIfaceAidlImpl|WifiNative|WifiService|ActiveModeWarden|WifiController|ClientModeManager|WifiNl80211|Wificond|wificond|SupplicantStaIfaceHal|supplicant|WifiCondManager' | tail -220"
           echo "--- logcat wifi errors ---"
