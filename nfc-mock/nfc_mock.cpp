@@ -313,9 +313,9 @@ void handleHciData(const std::vector<uint8_t>& packet) {
     const uint8_t inst = packet[4] & 0x3F;
     const uint8_t* payload = packet.data() + 5;
     const size_t payload_len = packet.size() - 5;
-    LOGI("HCI rx cid=%u pipe=0x%02x type=%u inst=0x%02x len=%zu", static_cast<unsigned>(cid),
+    LOGI("HCI rx cid=%u pipe=0x%02x type=%u inst=0x%02x len=%zu p0=%02x p1=%02x", static_cast<unsigned>(cid),
          static_cast<unsigned>(pipe), static_cast<unsigned>(type), static_cast<unsigned>(inst),
-         payload_len);
+         payload_len, payload_len > 0 ? payload[0] : 0, payload_len > 1 ? payload[1] : 0);
     if (cid != 0x01 || type != kNfaHciCommandType || pipe != kHciAdminPipe) {
         sendHciResponse(cid, pipe, kHciStatusOk, nullptr, 0);
         return;
