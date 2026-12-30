@@ -59,12 +59,14 @@
 #include <android/log.h>
 #include <dlfcn.h>
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define LOG_TAG "wifi-mock"
@@ -743,6 +745,439 @@ binder_status_t staOnTransact(AIBinder* /*binder*/, transaction_code_t code, con
     }
 }
 
+// ---------------------------------------------------------------------------
+// wificond mock mode (argv[1] == "wificond"): registers the platform AIDL
+// service "wifinl80211" (android.net.wifi.nl80211.IWificond), which the real
+// wificond registers at boot. Stop the real one first:
+//   setprop ctl.stop wificond
+// AIDL: system/connectivity/wificond/aidl/android/net/wifi/nl80211 @ android14-release.
+// Framework client: WifiNl80211Manager (frameworks/base/wifi/java). Setup flow
+// (setupInterfaceForClientMode): registerWificondEventCallback(cb) ->
+// createClientInterface("wlan0") -> IClientInterface.getWifiScannerImpl() ->
+// IWifiScannerImpl.subscribeScanEvents(IScanEvent) / subscribePnoScanEvents().
+// Scan results are Java Parcelables (NativeScanResult.writeToParcel):
+//   byte[] ssid, byte[] bssid, byte[] infoElement, int frequency,
+//   int signalMbm, long tsf, int capability, int associated,
+//   TypedList<RadioChainInfo>{int id, int level}
+// Returned as NativeScanResult[] with a leading present int per element.
+// On scan()/scanRequest() the mock later fires IScanEvent.OnScanResultReady()
+// (oneway, code 1) so the framework fetches getScanResults().
+// ---------------------------------------------------------------------------
+
+constexpr const char* kIWificondDescriptor = "android.net.wifi.nl80211.IWificond";
+constexpr const char* kClientIfDescriptor = "android.net.wifi.nl80211.IClientInterface";
+constexpr const char* kScannerDescriptor = "android.net.wifi.nl80211.IWifiScannerImpl";
+constexpr const char* kIWificondCbDescriptor = "android.net.wifi.nl80211.IWificondEventCallback";
+constexpr const char* kScanEventDescriptor = "android.net.wifi.nl80211.IScanEvent";
+constexpr const char* kPnoScanEventDescriptor = "android.net.wifi.nl80211.IPnoScanEvent";
+constexpr const char* kIfaceCbDescriptor = "android.net.wifi.nl80211.IInterfaceEventCallback";
+constexpr const char* kWificondServiceName = "wifinl80211";
+
+// android14-release wificond AIDL method ids = FIRST_CALL_TRANSACTION(1) + index.
+enum : transaction_code_t {
+    // IWificond
+    kTxWcCreateApInterface = 1,           // IApInterface createApInterface(String)
+    kTxWcCreateClientInterface = 2,       // IClientInterface createClientInterface(String)
+    kTxWcTearDownApInterface = 3,         // boolean tearDownApInterface(String)
+    kTxWcTearDownClientInterface = 4,     // boolean tearDownClientInterface(String)
+    kTxWcTearDownInterfaces = 5,          // void tearDownInterfaces()
+    kTxWcGetClientInterfaces = 6,         // List<IBinder> GetClientInterfaces()
+    kTxWcGetApInterfaces = 7,             // List<IBinder> GetApInterfaces()
+    kTxWcGetAvailable2gChannels = 8,      // int[] getAvailable2gChannels()
+    kTxWcGetAvailable5gNonDFSChannels = 9,
+    kTxWcGetAvailableDFSChannels = 10,
+    kTxWcGetAvailable6gChannels = 11,
+    kTxWcGetAvailable60gChannels = 12,
+    kTxWcRegisterCallback = 13,           // oneway RegisterCallback(IInterfaceEventCallback)
+    kTxWcUnregisterCallback = 14,         // oneway UnregisterCallback(IInterfaceEventCallback)
+    kTxWcRegisterWificondEventCallback = 15,    // oneway registerWificondEventCallback(IWificondEventCallback)
+    kTxWcUnregisterWificondEventCallback = 16,  // oneway unregisterWificondEventCallback(...)
+    kTxWcGetDeviceWiphyCapabilities = 17, // DeviceWiphyCapabilities getDeviceWiphyCapabilities(String)
+    kTxWcNotifyCountryCodeChanged = 18,   // oneway notifyCountryCodeChanged()
+
+    // IClientInterface
+    kTxCiGetPacketCounters = 1,           // int[] getPacketCounters()
+    kTxCiSignalPoll = 2,                  // int[] signalPoll()
+    kTxCiGetMacAddress = 3,               // byte[] getMacAddress()
+    kTxCiGetInterfaceName = 4,            // String getInterfaceName()
+    kTxCiGetWifiScannerImpl = 5,          // IWifiScannerImpl getWifiScannerImpl()
+    kTxCiSendMgmtFrame = 6,               // oneway SendMgmtFrame(byte[], ISendMgmtFrameEvent, int)
+
+    // IWifiScannerImpl
+    kTxScGetScanResults = 1,              // NativeScanResult[] getScanResults()
+    kTxScGetPnoScanResults = 2,           // NativeScanResult[] getPnoScanResults()
+    kTxScGetMaxSsidsPerScan = 3,          // int getMaxSsidsPerScan()
+    kTxScScan = 4,                        // boolean scan(in SingleScanSettings)
+    kTxScScanRequest = 5,                 // int scanRequest(in SingleScanSettings) (0 = SUCCESS)
+    kTxScSubscribeScanEvents = 6,         // oneway subscribeScanEvents(IScanEvent)
+    kTxScUnsubscribeScanEvents = 7,       // oneway unsubscribeScanEvents()
+    kTxScSubscribePnoScanEvents = 8,      // oneway subscribePnoScanEvents(IPnoScanEvent)
+    kTxScUnsubscribePnoScanEvents = 9,    // oneway unsubscribePnoScanEvents()
+    kTxScStartPnoScan = 10,               // boolean startPnoScan(in PnoSettings)
+    kTxScStopPnoScan = 11,                // boolean stopPnoScan()
+    kTxScAbortScan = 12,                  // void abortScan()
+
+    // IScanEvent (oneway, called by the mock)
+    kTxEvOnScanResultReady = 1,           // oneway OnScanResultReady()
+};
+
+struct WificondState {
+    std::mutex lock;
+    AIBinder* wificondCb = nullptr;   // IWificondEventCallback
+    AIBinder* scanCb = nullptr;       // IScanEvent
+    AIBinder* pnoCb = nullptr;        // IPnoScanEvent
+    AIBinder* wificond = nullptr;     // IWificond binder (owned)
+    AIBinder* client = nullptr;       // IClientInterface binder (owned)
+    AIBinder* scanner = nullptr;      // IWifiScannerImpl binder (owned)
+    bool haveClient = false;
+    int32_t scanCount = 0;
+};
+
+WificondState wc;
+AIBinder_Class* gWcCbClass = nullptr;
+AIBinder_Class* gScanCbClass = nullptr;
+AIBinder_Class* gPnoCbClass = nullptr;
+AIBinder_Class* gIfaceCbClass = nullptr;
+
+// NativeScanResult[] with one fake open AP ("ZeloDroid-Lab", WPA2-less, ch 6).
+void writeFakeScanResults(AParcel* out) {
+    static const char kSsid[] = "ZeloDroid-Lab";
+    static const int8_t kBssid[6] = {0x02, 0x1c, (int8_t)0x8a, 0x11, 0x22, 0x33};
+    // Minimal RSN IE (WPA2-PSK CCMP, group CCMP, 1 pairwise, PSK AKM) so that
+    // the framework classifies the AP as WPA2.
+    static const int8_t kRsnIe[] = {
+        0x30, 0x14,              // id 48 (RSN), len 20
+        0x01, 0x00,              // version 1
+        0x00, 0x0f, (int8_t)0xac, 0x04,  // group cipher: CCMP
+        0x01, 0x00,              // pairwise count 1
+        0x00, 0x0f, (int8_t)0xac, 0x04,  // pairwise: CCMP
+        0x01, 0x00,              // AKM count 1
+        0x00, 0x0f, (int8_t)0xac, 0x02,  // AKM: PSK
+        0x00, 0x00,              // RSN capabilities
+    };
+    AParcel_writeInt32(out, 1);         // NativeScanResult[] count
+    AParcel_writeInt32(out, 1);         // present (readTypedObject)
+    AParcel_writeByteArray(out, reinterpret_cast<const int8_t*>(kSsid),
+                           static_cast<int32_t>(sizeof(kSsid) - 1));  // ssid
+    AParcel_writeByteArray(out, kBssid, 6);                            // bssid
+    AParcel_writeByteArray(out, kRsnIe, static_cast<int32_t>(sizeof(kRsnIe)));  // infoElement
+    AParcel_writeInt32(out, 2437);      // frequency (ch 6)
+    AParcel_writeInt32(out, -4200);     // signalMbm (-42 dBm)
+    AParcel_writeInt64(out, 123456789LL);  // tsf
+    AParcel_writeInt32(out, 0x0431);    // capability (ESS + Privacy + ShortSlot + ShortPreamble)
+    AParcel_writeInt32(out, 0);         // associated
+    AParcel_writeInt32(out, 0);         // radioChainInfos (TypedList<RadioChainInfo>) count = 0
+}
+
+void fireScanResultReady() {
+    AIBinder* cb = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(wc.lock);
+        cb = wc.scanCb;
+        if (cb != nullptr) AIBinder_incStrong(cb);
+    }
+    if (cb == nullptr) { LOGI("scan: no IScanEvent subscriber"); return; }
+    AParcel* in = nullptr;
+    if (AIBinder_prepareTransaction(cb, &in) == STATUS_OK) {
+        AParcel* out = nullptr;
+        LOGI("-> IScanEvent.OnScanResultReady()");
+        binder_status_t ret = AIBinder_transact(cb, kTxEvOnScanResultReady, &in, &out, 1 /* ONEWAY */);
+        if (out != nullptr) AParcel_delete(out);
+        if (ret != STATUS_OK) LOGW("OnScanResultReady transact failed: %d", ret);
+    }
+    AIBinder_decStrong(cb);
+}
+
+void scheduleScanResultReady(const char* what) {
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        fireScanResultReady();
+    }).detach();
+    LOGI("scan requested (%s) -> SUCCESS, OnScanResultReady in 800ms", what);
+}
+
+binder_status_t wificondOnTransact(AIBinder* /*binder*/, transaction_code_t code, const AParcel* in,
+                                   AParcel* out) {
+    (void)in;
+    switch (code) {
+        case kTxWcCreateApInterface:
+            LOGW("IWificond.createApInterface() -> null (unsupported)");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, nullptr);
+            return STATUS_OK;
+        case kTxWcCreateClientInterface: {
+            {
+                std::lock_guard<std::mutex> lock(wc.lock);
+                wc.haveClient = true;
+            }
+            LOGI("IWificond.createClientInterface(wlan0) -> IClientInterface");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, wc.client);
+            return STATUS_OK;
+        }
+        case kTxWcTearDownApInterface:
+            LOGI("IWificond.tearDownApInterface() -> false");
+            replyOk(out);
+            AParcel_writeBool(out, false);
+            return STATUS_OK;
+        case kTxWcTearDownClientInterface: {
+            {
+                std::lock_guard<std::mutex> lock(wc.lock);
+                wc.haveClient = false;
+            }
+            LOGI("IWificond.tearDownClientInterface(wlan0) -> true");
+            replyOk(out);
+            AParcel_writeBool(out, true);
+            return STATUS_OK;
+        }
+        case kTxWcTearDownInterfaces: {
+            {
+                std::lock_guard<std::mutex> lock(wc.lock);
+                wc.haveClient = false;
+            }
+            LOGI("IWificond.tearDownInterfaces()");
+            return replyOk(out);
+        }
+        case kTxWcGetClientInterfaces: {
+            bool have;
+            {
+                std::lock_guard<std::mutex> lock(wc.lock);
+                have = wc.haveClient;
+            }
+            LOGI("IWificond.GetClientInterfaces() -> %d", have ? 1 : 0);
+            replyOk(out);
+            AParcel_writeInt32(out, have ? 1 : 0);
+            if (have) AParcel_writeStrongBinder(out, wc.client);
+            return STATUS_OK;
+        }
+        case kTxWcGetApInterfaces:
+            LOGI("IWificond.GetApInterfaces() -> []");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);
+            return STATUS_OK;
+        case kTxWcGetAvailable2gChannels: {
+            LOGI("IWificond.getAvailable2gChannels() -> [2412,2437,2462]");
+            replyOk(out);
+            writeIntArray(out, {2412, 2437, 2462});
+            return STATUS_OK;
+        }
+        case kTxWcGetAvailable5gNonDFSChannels: {
+            LOGI("IWificond.getAvailable5gNonDFSChannels() -> 9 ch");
+            replyOk(out);
+            writeIntArray(out, {5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825});
+            return STATUS_OK;
+        }
+        case kTxWcGetAvailableDFSChannels: {
+            LOGI("IWificond.getAvailableDFSChannels() -> 13 ch");
+            replyOk(out);
+            writeIntArray(out, {5260, 5280, 5300, 5320, 5500, 5520, 5540, 5560, 5580, 5600,
+                                5620, 5640, 5660});
+            return STATUS_OK;
+        }
+        case kTxWcGetAvailable6gChannels:
+            LOGI("IWificond.getAvailable6gChannels() -> []");
+            replyOk(out);
+            writeIntArray(out, {});
+            return STATUS_OK;
+        case kTxWcGetAvailable60gChannels:
+            LOGI("IWificond.getAvailable60gChannels() -> []");
+            replyOk(out);
+            writeIntArray(out, {});
+            return STATUS_OK;
+        case kTxWcRegisterCallback:
+            LOGI("IWificond.RegisterCallback()");
+            return replyOk(out);
+        case kTxWcUnregisterCallback:
+            LOGI("IWificond.UnregisterCallback()");
+            return replyOk(out);
+        case kTxWcRegisterWificondEventCallback: {
+            AIBinder* cb = nullptr;
+            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb != nullptr) {
+                storeCb(wc.wificondCb, cb, gWcCbClass, "registerWificondEventCallback");
+            }
+            LOGI("IWificond.registerWificondEventCallback()");
+            return replyOk(out);
+        }
+        case kTxWcUnregisterWificondEventCallback:
+            LOGI("IWificond.unregisterWificondEventCallback()");
+            return replyOk(out);
+        case kTxWcGetDeviceWiphyCapabilities: {
+            // DeviceWiphyCapabilities.writeToParcel: 7 booleans + 2 ints.
+            LOGI("IWificond.getDeviceWiphyCapabilities() -> {n,ac,2x2}");
+            replyOk(out);
+            AParcel_writeInt32(out, 1);      // present (readTypedObject)
+            AParcel_writeBool(out, true);    // m80211nSupported
+            AParcel_writeBool(out, true);    // m80211acSupported
+            AParcel_writeBool(out, false);   // m80211axSupported
+            AParcel_writeBool(out, false);   // m80211beSupported
+            AParcel_writeBool(out, false);   // mChannelWidth160MhzSupported
+            AParcel_writeBool(out, false);   // mChannelWidth80p80MhzSupported
+            AParcel_writeBool(out, false);   // mChannelWidth320MhzSupported
+            AParcel_writeInt32(out, 2);      // mMaxNumberTxSpatialStreams
+            AParcel_writeInt32(out, 2);      // mMaxNumberRxSpatialStreams
+            return STATUS_OK;
+        }
+        case kTxWcNotifyCountryCodeChanged:
+            LOGI("IWificond.notifyCountryCodeChanged()");
+            return replyOk(out);
+        case kMetaGetInterfaceVersion:
+            replyOk(out);
+            AParcel_writeInt32(out, 1);
+            return STATUS_OK;
+        case kMetaGetInterfaceHash: {
+            static const char kHash[] = "0000000000000000000000000000000000000000";
+            replyOk(out);
+            AParcel_writeString(out, kHash, static_cast<int32_t>(std::strlen(kHash)));
+            return STATUS_OK;
+        }
+        default:
+            LOGW("IWificond unknown transaction %u", code);
+            return STATUS_UNKNOWN_TRANSACTION;
+    }
+}
+
+binder_status_t clientOnTransact(AIBinder* /*binder*/, transaction_code_t code, const AParcel* /*in*/,
+                                 AParcel* out) {
+    switch (code) {
+        case kTxCiGetPacketCounters: {
+            LOGI("IClientInterface.getPacketCounters() -> [0,0]");
+            replyOk(out);
+            writeIntArray(out, {0, 0});
+            return STATUS_OK;
+        }
+        case kTxCiSignalPoll: {
+            // [currentRssiDbm, txBitrateKbps, frequencyMhz, rxBitrateKbps]
+            LOGI("IClientInterface.signalPoll() -> [-50,433,2437,433]");
+            replyOk(out);
+            writeIntArray(out, {-50, 433, 2437, 433});
+            return STATUS_OK;
+        }
+        case kTxCiGetMacAddress: {
+            static const int8_t kMac[6] = {0x02, 0x1c, (int8_t)0x8a, 0x11, 0x22, 0x33};
+            LOGI("IClientInterface.getMacAddress() -> 02:1c:8a:11:22:33");
+            replyOk(out);
+            AParcel_writeByteArray(out, kMac, 6);
+            return STATUS_OK;
+        }
+        case kTxCiGetInterfaceName:
+            LOGI("IClientInterface.getInterfaceName() -> wlan0");
+            replyOk(out);
+            AParcel_writeString(out, "wlan0", 5);
+            return STATUS_OK;
+        case kTxCiGetWifiScannerImpl:
+            LOGI("IClientInterface.getWifiScannerImpl() -> IWifiScannerImpl");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, wc.scanner);
+            return STATUS_OK;
+        case kTxCiSendMgmtFrame:
+            LOGI("IClientInterface.SendMgmtFrame() -> ignored");
+            return replyOk(out);
+        case kMetaGetInterfaceVersion:
+            replyOk(out);
+            AParcel_writeInt32(out, 1);
+            return STATUS_OK;
+        case kMetaGetInterfaceHash: {
+            static const char kHash[] = "0000000000000000000000000000000000000000";
+            replyOk(out);
+            AParcel_writeString(out, kHash, static_cast<int32_t>(std::strlen(kHash)));
+            return STATUS_OK;
+        }
+        default:
+            LOGW("IClientInterface unknown transaction %u", code);
+            return STATUS_UNKNOWN_TRANSACTION;
+    }
+}
+
+binder_status_t scannerOnTransact(AIBinder* /*binder*/, transaction_code_t code,
+                                  const AParcel* in, AParcel* out) {
+    switch (code) {
+        case kTxScGetScanResults: {
+            LOGI("IWifiScannerImpl.getScanResults() -> 1 fake AP (ZeloDroid-Lab, ch6, WPA2, -42dBm)");
+            replyOk(out);
+            writeFakeScanResults(out);
+            return STATUS_OK;
+        }
+        case kTxScGetPnoScanResults:
+            LOGI("IWifiScannerImpl.getPnoScanResults() -> []");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);
+            return STATUS_OK;
+        case kTxScGetMaxSsidsPerScan:
+            LOGI("IWifiScannerImpl.getMaxSsidsPerScan() -> 16");
+            replyOk(out);
+            AParcel_writeInt32(out, 16);
+            return STATUS_OK;
+        case kTxScScan: {
+            {
+                std::lock_guard<std::mutex> lock(wc.lock);
+                wc.scanCount++;
+            }
+            replyOk(out);
+            AParcel_writeBool(out, true);
+            scheduleScanResultReady("scan");
+            return STATUS_OK;
+        }
+        case kTxScScanRequest: {
+            {
+                std::lock_guard<std::mutex> lock(wc.lock);
+                wc.scanCount++;
+            }
+            replyOk(out);
+            AParcel_writeInt32(out, 0);  // SCAN_STATUS_SUCCESS
+            scheduleScanResultReady("scanRequest");
+            return STATUS_OK;
+        }
+        case kTxScSubscribeScanEvents: {
+            AIBinder* cb = nullptr;
+            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb != nullptr) {
+                storeCb(wc.scanCb, cb, gScanCbClass, "subscribeScanEvents");
+            }
+            LOGI("IWifiScannerImpl.subscribeScanEvents()");
+            return replyOk(out);
+        }
+        case kTxScUnsubscribeScanEvents:
+            LOGI("IWifiScannerImpl.unsubscribeScanEvents()");
+            return replyOk(out);
+        case kTxScSubscribePnoScanEvents: {
+            AIBinder* cb = nullptr;
+            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb != nullptr) {
+                storeCb(wc.pnoCb, cb, gPnoCbClass, "subscribePnoScanEvents");
+            }
+            LOGI("IWifiScannerImpl.subscribePnoScanEvents()");
+            return replyOk(out);
+        }
+        case kTxScUnsubscribePnoScanEvents:
+            LOGI("IWifiScannerImpl.unsubscribePnoScanEvents()");
+            return replyOk(out);
+        case kTxScStartPnoScan:
+            LOGI("IWifiScannerImpl.startPnoScan() -> false");
+            replyOk(out);
+            AParcel_writeBool(out, false);
+            return STATUS_OK;
+        case kTxScStopPnoScan:
+            LOGI("IWifiScannerImpl.stopPnoScan() -> true");
+            replyOk(out);
+            AParcel_writeBool(out, true);
+            return STATUS_OK;
+        case kTxScAbortScan:
+            LOGI("IWifiScannerImpl.abortScan()");
+            return replyOk(out);
+        case kMetaGetInterfaceVersion:
+            replyOk(out);
+            AParcel_writeInt32(out, 1);
+            return STATUS_OK;
+        case kMetaGetInterfaceHash: {
+            static const char kHash[] = "0000000000000000000000000000000000000000";
+            replyOk(out);
+            AParcel_writeString(out, kHash, static_cast<int32_t>(std::strlen(kHash)));
+            return STATUS_OK;
+        }
+        default:
+            LOGW("IWifiScannerImpl unknown transaction %u", code);
+            return STATUS_UNKNOWN_TRANSACTION;
+    }
+}
+
 void* onCreate(void* args) { return args; }
 void onDestroy(void* /*userdata*/) {}
 binder_status_t unexpectedCbTransact(AIBinder* /*binder*/, transaction_code_t code,
@@ -751,9 +1186,71 @@ binder_status_t unexpectedCbTransact(AIBinder* /*binder*/, transaction_code_t co
     return STATUS_UNKNOWN_TRANSACTION;
 }
 
+int runWificondMode() {
+    if (freopen("/data/adb/zelodroid/wificond-mock.log", "a", stderr) == nullptr) {
+        // fall back to the inherited stderr
+    }
+    LOGI("wificond-mock starting (AIDL %s)", kWificondServiceName);
+    gWcCbClass = AIBinder_Class_define(kIWificondCbDescriptor, onCreate, onDestroy,
+                                       unexpectedCbTransact);
+    gScanCbClass = AIBinder_Class_define(kScanEventDescriptor, onCreate, onDestroy,
+                                         unexpectedCbTransact);
+    gPnoCbClass = AIBinder_Class_define(kPnoScanEventDescriptor, onCreate, onDestroy,
+                                        unexpectedCbTransact);
+    gIfaceCbClass = AIBinder_Class_define(kIfaceCbDescriptor, onCreate, onDestroy,
+                                          unexpectedCbTransact);
+    AIBinder_Class* wificondClass = AIBinder_Class_define(kIWificondDescriptor, onCreate,
+                                                          onDestroy, wificondOnTransact);
+    AIBinder_Class* clientClass = AIBinder_Class_define(kClientIfDescriptor, onCreate, onDestroy,
+                                                        clientOnTransact);
+    AIBinder_Class* scannerClass = AIBinder_Class_define(kScannerDescriptor, onCreate, onDestroy,
+                                                         scannerOnTransact);
+    if (gWcCbClass == nullptr || gScanCbClass == nullptr || gPnoCbClass == nullptr ||
+        gIfaceCbClass == nullptr || wificondClass == nullptr || clientClass == nullptr ||
+        scannerClass == nullptr) {
+        LOGE("AIBinder_Class_define failed");
+        return 1;
+    }
+    auto setMaxThreads = resolveNdkSymbol<void (*)(uint32_t)>(
+        "ABinderProcess_setThreadPoolMaxThreadCount");
+    auto startPool = resolveNdkSymbol<void (*)(void)>("ABinderProcess_startThreadPool");
+    auto joinPool = resolveNdkSymbol<void (*)(void)>("ABinderProcess_joinThreadPool");
+    auto addService = resolveNdkSymbol<binder_exception_t (*)(AIBinder*, const char*)>(
+        "AServiceManager_addService");
+    if (setMaxThreads == nullptr || startPool == nullptr || joinPool == nullptr ||
+        addService == nullptr) {
+        LOGE("libbinder_ndk does not export the platform manager/process helpers");
+        return 1;
+    }
+    setMaxThreads(4);
+    startPool();
+
+    // Platform service (the real wificond is a platform daemon): no VINTF
+    // stability marking, no VINTF fragment needed.
+    wc.scanner = AIBinder_new(scannerClass, nullptr);
+    wc.client = AIBinder_new(clientClass, nullptr);
+    wc.wificond = AIBinder_new(wificondClass, nullptr);
+    if (wc.scanner == nullptr || wc.client == nullptr || wc.wificond == nullptr) {
+        LOGE("AIBinder_new failed");
+        return 1;
+    }
+    binder_exception_t ex = addService(wc.wificond, kWificondServiceName);
+    if (ex != STATUS_OK) {
+        LOGE("AServiceManager_addService(%s) failed: %d (is the real wificond still running?)",
+             kWificondServiceName, ex);
+        return 1;
+    }
+    LOGI("registered %s (%p)", kWificondServiceName, static_cast<void*>(wc.wificond));
+    joinPool();
+    return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "wificond") == 0) {
+        return runWificondMode();
+    }
     // Keep a disk copy of every log line (probe reads it from /data).
     if (freopen("/data/adb/zelodroid/wifi-mock.log", "a", stderr) == nullptr) {
         // fall back to the inherited stderr
