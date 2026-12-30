@@ -49,14 +49,17 @@ jobs:
           set -euo pipefail
           mkdir -p wifi-mock
           api="https://api.github.com/repos/zelodroid/zelodroid-android-images/contents"
-          for f in wifi_mock.cpp zelodroid-wifi.xml; do
+          for f in wifi_mock.cpp zelodroid-wifi.xml zelodroid-supplicant.xml; do
             curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 \
               -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" \
               "$api/wifi-mock/$f?ref=main" -o "wifi-mock/$f"
           done
           wc -l wifi-mock/*
           grep -c "wifiOnTransact" wifi-mock/wifi_mock.cpp
+          grep -c "supplicantOnTransact" wifi-mock/wifi_mock.cpp
+          grep -c "suppStaOnTransact" wifi-mock/wifi_mock.cpp
           grep -c 'format="aidl"' wifi-mock/zelodroid-wifi.xml
+          grep -c 'ISupplicant/default' wifi-mock/zelodroid-supplicant.xml
       - name: Download NDK
         run: |
           set -euo pipefail
@@ -71,6 +74,7 @@ jobs:
           mkdir -p dist
           "$CXX" -std=c++17 -O2 -fPIE -pie -o dist/wifi-mock.bin wifi-mock/wifi_mock.cpp -static-libstdc++ -Wl,--exclude-libs,libunwind.a -Wl,--exclude-libs,libatomic.a -lbinder_ndk -llog -ldl
           cp wifi-mock/zelodroid-wifi.xml dist/
+          cp wifi-mock/zelodroid-supplicant.xml dist/
           ls -la dist
           (file dist/wifi-mock.bin || true)
           sha256sum dist/wifi-mock.bin
@@ -120,8 +124,8 @@ jobs:
           rm -f /tmp/tpl.tar
           curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 "$STAGEURL" -o /tmp/stage.tar.gz
           rm -rf /tmp/stage && mkdir -p /tmp/stage && tar -xzf /tmp/stage.tar.gz -C /tmp/stage
-          cp dist/wifi-mock.bin dist/zelodroid-wifi.xml /tmp/stage/
-          ls -la /tmp/stage/wifi-mock.bin /tmp/stage/zelodroid-wifi.xml
+          cp dist/wifi-mock.bin dist/zelodroid-wifi.xml dist/zelodroid-supplicant.xml /tmp/stage/
+          ls -la /tmp/stage/wifi-mock.bin /tmp/stage/zelodroid-wifi.xml /tmp/stage/zelodroid-supplicant.xml
           docker run --rm --network none -v dbgvol:/data -v /tmp/stage:/stage:ro ubuntu:24.04 sh -ec 'set -e
           mkdir -p /data/adb/modules /data/adb/zelodroid /data/adb/zelosensor
           rm -rf /data/adb/modules/zelodroid_identity
@@ -145,8 +149,10 @@ jobs:
           mkdir -p $M/system/vendor/bin/hw $M/system/vendor/etc/vintf/manifest
           cp /stage/wifi-mock.bin $M/system/vendor/bin/hw/android.hardware.wifi-service.mock
           cp /stage/zelodroid-wifi.xml $M/system/vendor/etc/vintf/manifest/zelodroid-wifi.xml
+          cp /stage/zelodroid-supplicant.xml $M/system/vendor/etc/vintf/manifest/zelodroid-supplicant.xml
           chmod 0755 $M/system/vendor/bin/hw/android.hardware.wifi-service.mock
           chmod 0644 $M/system/vendor/etc/vintf/manifest/zelodroid-wifi.xml
+          chmod 0644 $M/system/vendor/etc/vintf/manifest/zelodroid-supplicant.xml
           find $M/system -type d -exec chmod 0755 {} +
           ls -la $M/system/vendor/bin/hw $M/system/vendor/etc/vintf/manifest
           rm -f /data/adb/zelodroid/identity.applied
@@ -213,7 +219,7 @@ jobs:
           D() { timeout 40 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
           echo "=== WIFI MOCK PROBE START ==="
           echo "--- overlay files ---"
-          D 'ls -la /vendor/bin/hw/ 2>&1 | grep -i wifi; ls -la /vendor/etc/vintf/manifest/ 2>&1 | grep -i zelodroid; cat /vendor/etc/vintf/manifest/zelodroid-wifi.xml 2>&1'
+          D 'ls -la /vendor/bin/hw/ 2>&1 | grep -i wifi; ls -la /vendor/etc/vintf/manifest/ 2>&1 | grep -i zelodroid; cat /vendor/etc/vintf/manifest/zelodroid-wifi.xml 2>&1; cat /vendor/etc/vintf/manifest/zelodroid-supplicant.xml 2>&1'
           echo "--- start mock from root shell ---"
           D 'M=/data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.wifi-service.mock; (setsid "$M" >> /data/adb/zelodroid/wifi-mock.log 2>&1 &); sleep 3; cat /data/adb/zelodroid/wifi-mock.log 2>&1 | tail -8; pidof android.hardware.wifi-service.mock'
           sleep 3
@@ -223,8 +229,12 @@ jobs:
           echo "--- stop real wificond, start wificond mock (registers wifinl80211) ---"
           D 'setprop ctl.stop wificond; sleep 1; p=$(pidof wificond); [ -n "$p" ] && kill -9 $p; n=0; for i in 1 2 3 4 5 6 7 8 9 10; do r=$(service list 2>/dev/null | grep -c wifinl80211); echo "t=$i wifinl80211=$r pidof_wificond=[$(pidof wificond)]"; [ "$r" = "0" ] && break; sleep 1; done; M=/data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.wifi-service.mock; (setsid "$M" wificond >> /data/adb/zelodroid/wificond-mock.log 2>&1 &); sleep 3; cat /data/adb/zelodroid/wificond-mock.log 2>&1 | tail -8; pidof android.hardware.wifi-service.mock'
           sleep 2
-          S "service list | grep -iE 'wifinl80211|android.hardware.wifi|nl80211'"
+          S "service list | grep -iE 'wifinl80211|android.hardware.wifi|nl80211|supplicant'"
           S "logcat -d -s wificond-mock | tail -10"
+          echo "--- start supplicant mock (registers android.hardware.wifi.supplicant.ISupplicant/default) ---"
+          D 'M=/data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.wifi-service.mock; (setsid "$M" supplicant >> /data/adb/zelodroid/supplicant-mock.log 2>&1 &); sleep 3; cat /data/adb/zelodroid/supplicant-mock.log 2>&1 | tail -8; pidof android.hardware.wifi-service.mock'
+          sleep 2
+          S "service list | grep -iE 'wifinl80211|android.hardware.wifi|nl80211|supplicant'"
           echo "--- enable wifi ---"
           D 'svc wifi enable 2>&1 | tail -2'
           for i in 1 2 3 4 5 6; do
@@ -242,11 +252,18 @@ jobs:
           D 'cat /data/adb/zelodroid/wifi-mock.log 2>&1 | tail -100'
           echo "--- wificond-mock disk log ---"
           D 'cat /data/adb/zelodroid/wificond-mock.log 2>&1 | tail -150'
+          echo "--- supplicant-mock disk log ---"
+          D 'cat /data/adb/zelodroid/supplicant-mock.log 2>&1 | tail -150'
+          echo "--- dumpsys wifi supplicant / scan results ---"
+          S "dumpsys wifi 2>&1 | grep -n -i -E 'ZeloDroid-Lab|mScanResults|WifiScanner|ScanRequestProxy|SupplicantState|mSupplicantState|Current wifi mode|WifiState |WIFI_STATE|mWifiInfo' | head -50"
+          S "cmd wifi status 2>&1 | head -15"
+          S "cmd wifi list-scan-results 2>&1 | head -15"
+          S "dumpsys wifi 2>&1 | grep -n -i -B2 -A12 'ZeloDroid-Lab' | head -60"
           echo "--- crash buffer / fatal ---"
           S "logcat -d -b crash | tail -60"
           S "logcat -d | grep -iE 'FATAL EXCEPTION|BadParcelable|AndroidRuntime' | tail -30"
           echo "--- logcat wifi framework ---"
-          S "logcat -d | grep -iE 'WifiHalAidlImpl|WifiVendorHal|HalDeviceManager|WifiChipAidlImpl|WifiStaIfaceAidlImpl|WifiNative|WifiService|ActiveModeWarden|WifiController|ClientModeManager|ClientModeImpl|WifiNl80211|Wificond|wificond|SupplicantStaIfaceHal|supplicant|WifiCondManager|WifiScanner|ScanRequestProxy|WifiConnectivityManager|WifiMonitor|wificond-mock|DnsManager|WifiStateTracker' | tail -260"
+          S "logcat -d | grep -iE 'WifiHalAidlImpl|WifiVendorHal|HalDeviceManager|WifiChipAidlImpl|WifiStaIfaceAidlImpl|WifiNative|WifiService|ActiveModeWarden|WifiController|ClientModeManager|ClientModeImpl|WifiNl80211|Wificond|wificond|SupplicantStaIfaceHal|SupplicantStaIfaceCallback|supplicant|WifiCondManager|WifiScanner|ScanRequestProxy|WifiConnectivityManager|WifiMonitor|wificond-mock|supplicant-mock|DnsManager|WifiStateTracker|MboOceController|WifiDiagnostics' | tail -320"
           echo "--- logcat wifi errors ---"
           S "logcat -d | grep -i -E 'wifi|wificond|supplicant|nl80211' | grep -i -E ' fail|error|unable|cannot|not found|unavailable|dead|crash|abort|Exception' | tail -90"
           echo "--- vintf / servicemanager lines ---"
