@@ -24,7 +24,7 @@ env:
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
   STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v15.tar.gz
   APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
-  APKSHA: adc7a8842264b21bfded44da2e721d0368b597249583786134d1605614e90a96
+  APKSHA: 5f5aa3bb0297ebf04f69a5239817ff381a6ad420883ec63a4f0221ad12ff40d6
 
 jobs:
   verify:
