@@ -268,7 +268,9 @@ jobs:
           S "cmd nfc 2>&1 | head -5"
           D 'cat /data/data/com.android.nfc/shared_prefs/NfcServicePrefs.xml 2>&1 | head -10'
           echo "--- logcat nfc / NfcAdaptation / NfcService ---"
-          S "logcat -d | grep -iE 'nfc-mock|NfcAdaptation|NativeNfcManager|NfcService|nfc_ncif|NCI_Version|nfc.initialized' | tail -90"
+          S "logcat -d | grep -iE 'nfc-mock|NfcAdaptation|NativeNfcManager|NfcService|nfc_ncif|libnfc|NCI_Version|nfc.initialized' | tail -150"
+          echo "--- libnfc broad log ---"
+          S "logcat -d | grep -iE 'libnfc_nci|nfc_ncif|nfc_main|nfa_|nci_|nfc_task' | tail -80"
           echo "--- crash / fatal ---"
           S "logcat -d -b crash | tail -25"
           S "logcat -d | grep -iE 'Failed to retrieve the NFC AIDL|Cannot do a user transaction|Fatal signal|SIGABRT|com.android.nfc.*(died|crash)' | tail -15"
