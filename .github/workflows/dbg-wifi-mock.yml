@@ -220,6 +220,11 @@ jobs:
           S "ps -A | grep -iE 'wifi-service|wifi-mock' | head"
           S "service list | grep -i 'android.hardware.wifi'"
           S "lshal | grep -i 'android.hardware.wifi'"
+          echo "--- stop real wificond, start wificond mock (registers wifinl80211) ---"
+          D 'setprop ctl.stop wificond; sleep 1; p=$(pidof wificond); [ -n "$p" ] && kill -9 $p; n=0; for i in 1 2 3 4 5 6 7 8 9 10; do r=$(service list 2>/dev/null | grep -c wifinl80211); echo "t=$i wifinl80211=$r pidof_wificond=[$(pidof wificond)]"; [ "$r" = "0" ] && break; sleep 1; done; M=/data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.wifi-service.mock; (setsid "$M" wificond >> /data/adb/zelodroid/wificond-mock.log 2>&1 &); sleep 3; cat /data/adb/zelodroid/wificond-mock.log 2>&1 | tail -8; pidof android.hardware.wifi-service.mock'
+          sleep 2
+          S "service list | grep -iE 'wifinl80211|android.hardware.wifi|nl80211'"
+          S "logcat -d -s wificond-mock | tail -10"
           echo "--- enable wifi ---"
           D 'svc wifi enable 2>&1 | tail -2'
           for i in 1 2 3 4 5 6; do
@@ -235,11 +240,13 @@ jobs:
           S "logcat -d -s wifi-mock | tail -140"
           echo "--- wifi-mock disk log ---"
           D 'cat /data/adb/zelodroid/wifi-mock.log 2>&1 | tail -100'
+          echo "--- wificond-mock disk log ---"
+          D 'cat /data/adb/zelodroid/wificond-mock.log 2>&1 | tail -150'
           echo "--- crash buffer / fatal ---"
           S "logcat -d -b crash | tail -60"
           S "logcat -d | grep -iE 'FATAL EXCEPTION|BadParcelable|AndroidRuntime' | tail -30"
           echo "--- logcat wifi framework ---"
-          S "logcat -d | grep -iE 'WifiHalAidlImpl|WifiVendorHal|HalDeviceManager|WifiChipAidlImpl|WifiStaIfaceAidlImpl|WifiNative|WifiService|ActiveModeWarden|WifiController|ClientModeManager|WifiNl80211|Wificond|wificond|SupplicantStaIfaceHal|supplicant|WifiCondManager' | tail -220"
+          S "logcat -d | grep -iE 'WifiHalAidlImpl|WifiVendorHal|HalDeviceManager|WifiChipAidlImpl|WifiStaIfaceAidlImpl|WifiNative|WifiService|ActiveModeWarden|WifiController|ClientModeManager|ClientModeImpl|WifiNl80211|Wificond|wificond|SupplicantStaIfaceHal|supplicant|WifiCondManager|WifiScanner|ScanRequestProxy|WifiConnectivityManager|WifiMonitor|wificond-mock|DnsManager|WifiStateTracker' | tail -260"
           echo "--- logcat wifi errors ---"
           S "logcat -d | grep -i -E 'wifi|wificond|supplicant|nl80211' | grep -i -E ' fail|error|unable|cannot|not found|unavailable|dead|crash|abort|Exception' | tail -90"
           echo "--- vintf / servicemanager lines ---"
