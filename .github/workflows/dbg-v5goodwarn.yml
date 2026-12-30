@@ -1,0 +1,59 @@
+name: Golden-v5 GOOD image PKMS scan warnings check
+
+# Boots the overlay golden-v5 image (ecb96fd9), waits for the first SystemServer
+# crash cycle and dumps the PackageManager / framework warning lines plus the
+# system file listings (framework-res.apk md5, overlay dir).
+# workflow_dispatch only; no inputs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crashdiag2:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb >/dev/null
+          docker pull --quiet "ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f"
+          echo pulled
+
+      - name: Boot and capture warnings
+        run: |
+          set +e
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" >/dev/null 2>&1 || true
+          sudo umount /dev/binderfs >/dev/null 2>&1 || true
+          sudo mkdir -p /dev/binderfs
+          binder_args=()
+          if sudo mount -t binder binder /dev/binderfs >/dev/null 2>&1; then
+            sudo chmod 0666 /dev/binderfs/binder /dev/binderfs/hwbinder /dev/binderfs/vndbinder /dev/binderfs/binder-control 2>/dev/null || true
+            binder_args=(-v /dev/binderfs:/dev/binderfs -v /dev/binderfs/binder:/dev/binder -v /dev/binderfs/hwbinder:/dev/hwbinder -v /dev/binderfs/vndbinder:/dev/vndbinder)
+          fi
+          docker rm -f rd >/dev/null 2>&1 || true
+          docker volume rm -f rd_data >/dev/null 2>&1 || true
+          docker volume create rd_data >/dev/null
+          docker run -d --privileged --name rd -p 127.0.0.1:5555:5555 -v rd_data:/data "${binder_args[@]}" \
+            "ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321" \
+            androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
+          t0=$(date +%s)
+          for i in $(seq 1 25); do
+            sleep 3
+            c=$(timeout 8 docker exec rd /system/bin/sh -c 'logcat -d -b crash 2>/dev/null | grep -c "FATAL EXCEPTION IN SYSTEM PROCESS"' 2>/dev/null | tr -d '\r' || true)
+            if [ "$i" -ge 8 ] && [ "${c:-0}" != "0" ]; then echo "first crash seen at $(( $(date +%s) - t0 ))s (count $c)"; break; fi
+          done
+          echo "=== warnings ==="
+          timeout 20 docker exec rd /system/bin/sh -c 'logcat -d -b main -b system | grep -viE "AndroidRuntime|chatty|ActivityTaskManager|systemd|kernel" | grep -E "PackageManager|PackageParser|ParsingPackage|InitApps|Failed to|failed to|Zelo|zelodroid" | head -100' 2>&1 | tr -d '\r' | head -100
+          echo "=== crash head ==="
+          timeout 15 docker exec rd /system/bin/sh -c 'logcat -d -b crash -t 300 | grep -E "FATAL EXCEPTION|IllegalState|Failed to" | head -12' 2>&1 | tr -d '\r' | head -12
+          echo "=== files ==="
+          timeout 15 docker exec rd /system/bin/sh -c 'ls -la /system/product/overlay/ | grep -i zelo; ls -la /system/product/overlay/ZeloWebViewOverlay/ 2>&1; md5sum /system/framework/framework-res.apk /system/product/overlay/ZeloWebViewOverlay/ZeloWebViewOverlay.apk 2>&1' 2>&1 | tr -d '\r' | head -20
+          docker rm -f rd >/dev/null 2>&1 || true
+          docker volume rm -f rd_data >/dev/null 2>&1 || true
+          echo "=== CRASHDIAG2 DONE ==="
