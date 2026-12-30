@@ -199,9 +199,13 @@ jobs:
           D 'ps -A | grep -iE "hidemy|zelodroid.check" | head -5'
           S 'pm list packages | grep -iE "hidemy|magisk|zelodroid.check" | head -8'
           echo "=== LSPD / VECTOR FILES ==="
-          D 'ls -l /data/adb/lspd/config/ 2>&1; ls -l /data/adb/lspd/log/ 2>&1 | head -12; tail -25 /data/adb/lspd/log/modules.log 2>/dev/null'
+          D 'ls -l /data/adb/lspd/log/ 2>&1; echo ---MODULES---; cat /data/adb/lspd/log/modules_*.log 2>/dev/null | tail -40; echo ---VERBOSE---; ls /data/adb/lspd/log/verbose_*.log 2>/dev/null | tail -1 | xargs -r grep -iE "hidemy|HMA|zelodroid|check" 2>/dev/null | tail -50'
+          echo "=== HMA PACKAGE ==="
+          S 'dumpsys package com.tsng.hidemyapplist 2>&1 | grep -iE "versionName|versionCode|codePath|primaryCpuAbi|flags" | head -8'
+          echo "=== HMA APP DIR ==="
+          D 'ls -la /data/user/0/com.tsng.hidemyapplist/ 2>&1 | head -14; ls -la /data/user/0/com.tsng.hidemyapplist/shared_prefs 2>&1 | head -8; cat /data/user/0/com.tsng.hidemyapplist/shared_prefs/*.xml 2>/dev/null | head -40'
           echo "=== LOGCAT HMA / VECTOR / ZYGISK ==="
-          S "logcat -d | grep -iE 'hidemyapplist|HMA|LSPosed|Vector|lspd|Zygisk|ProcFilter' | tail -50"
+          S "logcat -d | grep -iE 'hidemyapplist|LSPosed|Vector|lspd|Zygisk|ProcFilter' | grep -viE 'Nearby|Bluetooth' | tail -50"
           echo "=== CHECK PROCESS MAPS ==="
           D 'P=$(pidof com.zelodroid.check); echo pid=$P; cat /proc/$P/maps 2>/dev/null | grep -iE "zygisk|lspd|magisk|data/adb" | head -24'
           echo "=== CHECK PROCESS MOUNTINFO ==="
