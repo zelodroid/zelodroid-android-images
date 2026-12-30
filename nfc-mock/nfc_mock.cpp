@@ -72,23 +72,16 @@
 #include <android/binder_parcel.h>
 #include <android/binder_status.h>
 #include <android/log.h>
+#include <dlfcn.h>
 
-// The manager/process helpers live in the AOSP platform libbinder_ndk headers
-// (binder_manager.h / binder_process.h), which the public NDK does not ship;
-// the device exports them from libbinder_ndk.so, so declare the subset used here.
-extern "C" binder_status_t AServiceManager_addService(AIBinder* binder, const char* instance);
-extern "C" void ABinderProcess_setThreadPoolMaxThreadCount(uint32_t numThreads);
-extern "C" void ABinderProcess_startThreadPool(void);
-extern "C" void ABinderProcess_joinThreadPool(void);
+// The manager/process helpers and the stability marker are exported by the
+// device's platform libbinder_ndk.so but are not in the public NDK stubs
+// (binder_manager.h / binder_process.h / binder_stability.h are not shipped
+// and the stub does not export the symbols), so resolve them with dlsym.
 
 #include <cstdint>
 #include <mutex>
 #include <vector>
-
-// libbinder_ndk exports this since API 30 (LIBBINDER_NDK30, "systemapi llndk")
-// but the NDK does not ship <android/binder_stability.h>; declare it weak so
-// a missing stub symbol degrades to a logged warning instead of a link error.
-extern "C" __attribute__((weak)) void AIBinder_markVintfStability(AIBinder* binder);
 
 #define LOG_TAG "nfc-mock"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -96,6 +89,13 @@ extern "C" __attribute__((weak)) void AIBinder_markVintfStability(AIBinder* bind
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
+
+template <typename T>
+T resolveNdkSymbol(const char* name) {
+    void* sym = dlsym(RTLD_DEFAULT, name);
+    if (sym == nullptr) LOGE("missing libbinder_ndk symbol %s", name);
+    return reinterpret_cast<T>(sym);
+}
 
 constexpr const char* kNfcDescriptor = "android.hardware.nfc.INfc";
 constexpr const char* kCallbackDescriptor = "android.hardware.nfc.INfcClientCallback";
@@ -503,8 +503,17 @@ int main() {
         return 1;
     }
 
-    ABinderProcess_setThreadPoolMaxThreadCount(4);
-    ABinderProcess_startThreadPool();
+    auto setMaxThreads = resolveNdkSymbol<void (*)(uint32_t)>("ABinderProcess_setThreadPoolMaxThreadCount");
+    auto startPool = resolveNdkSymbol<void (*)(void)>("ABinderProcess_startThreadPool");
+    auto joinPool = resolveNdkSymbol<void (*)(void)>("ABinderProcess_joinThreadPool");
+    auto addService = resolveNdkSymbol<binder_exception_t (*)(AIBinder*, const char*)>("AServiceManager_addService");
+    auto markVintf = resolveNdkSymbol<void (*)(AIBinder*)>("AIBinder_markVintfStability");
+    if (setMaxThreads == nullptr || startPool == nullptr || joinPool == nullptr || addService == nullptr) {
+        LOGE("libbinder_ndk does not export the platform manager/process helpers");
+        return 1;
+    }
+    setMaxThreads(4);
+    startPool();
 
     AIBinder* nfc = AIBinder_new(nfcClass, nullptr);
     if (nfc == nullptr) {
@@ -515,19 +524,18 @@ int main() {
     // VINTF-stable binder, and servicemanager only accepts a VINTF-stable
     // registration when the name is declared in the device VINTF manifest
     // (zelodroid-nfc.xml fragment).
-    auto markVintf = &AIBinder_markVintfStability;
     if (markVintf != nullptr) {
         markVintf(nfc);
     } else {
         LOGW("AIBinder_markVintfStability missing; the framework cannot call the mock");
     }
 
-    binder_exception_t ex = AServiceManager_addService(nfc, kServiceName);
+    binder_exception_t ex = addService(nfc, kServiceName);
     if (ex != STATUS_OK) {
         LOGE("AServiceManager_addService(%s) failed: %d", kServiceName, ex);
         return 1;
     }
     LOGI("registered android.hardware.nfc.INfc/default (%p)", static_cast<void*>(nfc));
-    ABinderProcess_joinThreadPool();
+    joinPool();
     return 0;
 }
