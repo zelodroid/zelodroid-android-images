@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P3 lab overlay (wifi-mock): device VINTF manifest fragment for the staged
+     AIDL Wi-Fi HAL (same shape as AOSP hardware/interfaces/wifi/aidl/default/
+     android.hardware.wifi-service.xml). Magisk mounts this at
+     /vendor/etc/vintf/manifest/zelodroid-wifi.xml (module path
+     system/vendor/etc/vintf/manifest/zelodroid-wifi.xml).
+     servicemanager requires this declaration for a VINTF-stable
+     registration of android.hardware.wifi.IWifi/default and
+     hwservicemanager/libvintf must be able to READ it: keep it 0644 and its
+     directories 0755. -->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.wifi</name>
+        <fqname>IWifi/default</fqname>
+    </hal>
+</manifest>
