@@ -1,0 +1,305 @@
+name: V27 stage integration verify - wlan0 address watchdog + Wi-Fi + all regressions (golden-v5)
+
+# Answers P6c: which container / server / cloud-VM tells a booted ZeloDroid
+# Android 14 device still exposes (ro.boot.redroid_*, ro.hardware.*, redroid
+# build names, /proc/cmdline, /proc/cpuinfo, /sys/devices/system/cpu/online,
+# /proc/meminfo, /proc/uptime, DMI / device-tree / hypervisor / virtio,
+# uname release, battery, display mode), and whether Magisk resetprop can
+# delete a property without notifying init. Shell-level only: the browser
+# level (hardwareConcurrency, deviceMemory, WebGL) is the P6b workflow.
+#
+# Drop this file into zelodroid/zelodroid-android-images .github/workflows/
+# and dispatch it (workflow_dispatch only; no inputs). The whole dump prints
+# under "=== P6C ..." markers in the job log.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:b1b2fcf60640be0f8b480abc8ad28991326d3802088ff7379161320636b3cdb6
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
+  TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v27.tar.gz
+  APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
+  APKSHA: 5f5aa3bb0297ebf04f69a5239817ff381a6ad420883ec63a4f0221ad12ff40d6
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep (image, gateway, binder slot, lab)
+        run: |
+          set -euo pipefail
+          mkdir -p dbg/gateway
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq >/dev/null
+          docker pull --quiet "$IMG"
+          docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
+          printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
+
+      - name: Stage C2 worker identity + boot
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          docker volume create dbgvol >/dev/null
+          docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
+            sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
+          rm -f /tmp/tpl.tar
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 "$STAGEURL" -o /tmp/stage.tar.gz
+          rm -rf /tmp/stage && mkdir -p /tmp/stage && tar -xzf /tmp/stage.tar.gz -C /tmp/stage
+          docker run --rm --network none -v dbgvol:/data -v /tmp/stage:/stage:ro ubuntu:24.04 sh -ec 'set -e
+          mkdir -p /data/adb/modules /data/adb/zelodroid /data/adb/zelosensor
+          rm -rf /data/adb/modules/zelodroid_identity
+          cp -a /stage/module /data/adb/modules/zelodroid_identity
+          rm -f /data/adb/modules/zelodroid_identity/proxy.conf
+          for d in playintegrityfix playintegrityfork; do mkdir -p /data/adb/modules/$d; cp /stage/pif/custom.pif.prop /data/adb/modules/$d/custom.pif.prop; done
+          cp /stage/sensors.json /data/adb/zelosensor/config.json
+          cp /stage/location.conf /data/adb/zelodroid/location.conf
+          cp /stage/sms.conf /data/adb/zelodroid/sms.conf
+          mkdir -p /data/adb/modules/devicespooflab/config
+          touch /data/adb/modules/devicespooflab/config/boot_guard_off
+          rm -rf /data/adb/modules/zelodroid_selinux /data/adb/modules/zelodroid_telephony /data/adb/modules/zelodroid_nfc
+          cp -a /stage/selinux-module /data/adb/modules/zelodroid_selinux
+          cp -a /stage/telephony-module /data/adb/modules/zelodroid_telephony
+          cp -a /stage/nfc-module /data/adb/modules/zelodroid_nfc
+          chmod 0755 /data/adb/modules/zelodroid_identity/*.sh /data/adb/modules/zelodroid_selinux/*.sh /data/adb/modules/zelodroid_selinux/system/bin/getenforce
+          chmod 0755 /data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim 2>/dev/null || true
+          chmod 0755 /data/adb/modules/zelodroid_identity/radio-mock 2>/dev/null || true
+          chmod 0755 /data/adb/modules/zelodroid_identity/nfc-mock 2>/dev/null || true
+          chmod 0755 /data/adb/modules/zelodroid_identity/wifi-mock 2>/dev/null || true
+          chmod 0644 /data/adb/modules/zelodroid_identity/module.prop /data/adb/modules/zelodroid_identity/system.prop /data/adb/modules/zelodroid_identity/kernel-version /data/adb/modules/zelodroid_identity/kernel-release
+          PFZ=/data/adb/modules/zelodroid_procfilter/zygisk
+          if [ -f /stage/procfilter/arm64-v8a.so ] && [ -d "$PFZ" ]; then cp /stage/procfilter/arm64-v8a.so "$PFZ/arm64-v8a.so"; chmod 0644 "$PFZ/arm64-v8a.so"; ls -la "$PFZ"; fi
+          if [ -f /stage/gpu-libs/libGLESv2_angle.so ] && [ -f /stage/gpu-libs/vulkan.pastel.so ]; then
+            find /data/adb/modules -name libGLESv2_angle.so -exec cp /stage/gpu-libs/libGLESv2_angle.so {} \; -exec chmod 0644 {} \;
+            find /data/adb/modules -name vulkan.pastel.so -exec cp /stage/gpu-libs/vulkan.pastel.so {} \; -exec chmod 0644 {} \;
+            echo gpu-libs-overlaid
+          fi
+          rm -f /data/adb/zelodroid/identity.applied
+          echo identity-staged'
+          # Hide My Applist config merge (worker parity with stageHMAConfig):
+          # complete the zelodroid-tools template and scope the targets so the
+          # root/hiding tools are hidden from GMS, the stores and the checker.
+          docker run --rm --network none -v dbgvol:/data ubuntu:24.04 sh -ec 'cat /data/user/0/com.tsng.hidemyapplist/files/config.json 2>/dev/null || cat /data/data/com.tsng.hidemyapplist/files/config.json 2>/dev/null || true' > /tmp/hma-in.json
+          echo 'aW1wb3J0IGZzIGZyb20gJ25vZGU6ZnMnOwpjb25zdCBbLCAsIGlucCwgb3V0cF0gPSBwcm9jZXNzLmFyZ3Y7CmNvbnN0IHJhdyA9IGZzLnJlYWRGaWxlU3luYyhpbnAsICd1dGY4Jyk7CmlmICghcmF3LnRyaW0oKSkgeyBmcy53cml0ZUZpbGVTeW5jKG91dHAsICcnKTsgcHJvY2Vzcy5leGl0KDApOyB9CmNvbnN0IGNmZyA9IEpTT04ucGFyc2UocmF3KTsKaWYgKGNmZy5jb25maWdWZXJzaW9uID09PSB1bmRlZmluZWQpIGNmZy5jb25maWdWZXJzaW9uID0gNjU7CmNmZy50ZW1wbGF0ZXMgPSBjZmcudGVtcGxhdGVzIHx8IHt9Owpjb25zdCB0cGwgPSBjZmcudGVtcGxhdGVzWyd6ZWxvZHJvaWQtdG9vbHMnXSB8fCB7fTsKaWYgKHRwbC5pc1doaXRlbGlzdCA9PT0gdW5kZWZpbmVkKSB0cGwuaXNXaGl0ZWxpc3QgPSBmYWxzZTsKY29uc3QgdG9vbHMgPSBuZXcgU2V0KEFycmF5LmlzQXJyYXkodHBsLmFwcExpc3QpID8gdHBsLmFwcExpc3QgOiBbXSk7CmZvciAoY29uc3QgbiBvZiBbJ2NvbS50b3Bqb2hud3UubWFnaXNrJywgJ29yZy5sc3Bvc2VkLm1hbmFnZXInLCAnb3JnLm1hdHJpeC52ZWN0b3IubWFuYWdlcicsICdjb20udHNuZy5oaWRlbXlhcHBsaXN0JywgJ2NvbS56ZWxvZHJvaWQuemVsb3NlbnNvcicsICdjb20uemVsb2Ryb2lkLmJ1aWxkaG9vaycsICdjb20uemVsb2Ryb2lkLm1vY2tsb2NhdGlvbicsICdjb20uemVsb2Ryb2lkLnNlbnNvcnByb2JlJywgJ2NvbS56ZWxvZHJvaWQuZGV0ZWN0JywgJ2NvbS56ZWxvZHJvaWQuc3Ryb25nZGV0ZWN0JywgJ2NvbS56ZWxvZHJvaWQuYWRzcHJvYmUnXSkgdG9vbHMuYWRkKG4pOwp0cGwuYXBwTGlzdCA9IFsuLi50b29sc10uc29ydCgpOwpjZmcudGVtcGxhdGVzWyd6ZWxvZHJvaWQtdG9vbHMnXSA9IHRwbDsKY2ZnLnNjb3BlID0gY2ZnLnNjb3BlIHx8IHt9Owpmb3IgKGNvbnN0IHBrZyBvZiBbJ2NvbS5nb29nbGUuYW5kcm9pZC5nbXMnLCAnY29tLmFuZHJvaWQudmVuZGluZycsICdjb20uZ29vZ2xlLmFuZHJvaWQuZ3NmJywgJ2NvbS56ZWxvZHJvaWQuY2hlY2snXSkgewogIGNvbnN0IGUgPSBjZmcuc2NvcGVbcGtnXSB8fCB7fTsKICBpZiAoZS51c2VXaGl0ZWxpc3QgPT09IHVuZGVmaW5lZCkgZS51c2VXaGl0ZWxpc3QgPSBmYWxzZTsKICBpZiAoZS5leGNsdWRlU3lzdGVtQXBwcyA9PT0gdW5kZWZpbmVkKSBlLmV4Y2x1ZGVTeXN0ZW1BcHBzID0gdHJ1ZTsKICBpZiAoIUFycmF5LmlzQXJyYXkoZS5leHRyYUFwcExpc3QpKSBlLmV4dHJhQXBwTGlzdCA9IFtdOwogIGNvbnN0IGFwcGxpZWQgPSBBcnJheS5pc0FycmF5KGUuYXBwbHlUZW1wbGF0ZXMpID8gZS5hcHBseVRlbXBsYXRlcyA6IFtdOwogIGlmICghYXBwbGllZC5pbmNsdWRlcygnemVsb2Ryb2lkLXRvb2xzJykpIGFwcGxpZWQucHVzaCgnemVsb2Ryb2lkLXRvb2xzJyk7CiAgZS5hcHBseVRlbXBsYXRlcyA9IGFwcGxpZWQ7CiAgY2ZnLnNjb3BlW3BrZ10gPSBlOwp9CmZzLndyaXRlRmlsZVN5bmMob3V0cCwgSlNPTi5zdHJpbmdpZnkoY2ZnKSArICdcbicpOwpjb25zb2xlLmxvZygnSE1BIG1lcmdlIG9rOyB0ZW1wbGF0ZXMnLCBPYmplY3Qua2V5cyhjZmcudGVtcGxhdGVzKS5sZW5ndGgsICdzY29wZScsIE9iamVjdC5rZXlzKGNmZy5zY29wZSkubGVuZ3RoKTsK' | base64 -d > /tmp/hma-merge.mjs
+          node /tmp/hma-merge.mjs /tmp/hma-in.json /tmp/hma-out.json || true
+          docker run --rm --network none -v dbgvol:/data -v /tmp/hma-out.json:/hma.json:ro ubuntu:24.04 sh -ec 'D=/data/user/0/com.tsng.hidemyapplist; [ -d "$D/files" ] || D=/data/data/com.tsng.hidemyapplist; if [ -d "$D/files" ] && [ -s /hma.json ]; then cp /hma.json "$D/files/config.json"; chown "$(stat -c %u:%g "$D" 2>/dev/null || echo 1000:1000)" "$D/files/config.json" 2>/dev/null || true; chmod 600 "$D/files/config.json"; echo HMA-merged; ls -la "$D/files"; else echo HMA-config-or-app-missing; fi'
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys'
+          PID_=11111111-1111-4111-8111-111111111111
+          docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
+            --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
+            -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
+            zelodroid-provider-gateway:session >/dev/null
+          docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
+            --cpus 4 --memory 6g --network none \
+            -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
+            -v /var/lib/fleet/binderfs/1/binder:/dev/binder \
+            -v /var/lib/fleet/binderfs/1/hwbinder:/dev/hwbinder \
+            -v /var/lib/fleet/binderfs/1/vndbinder:/dev/vndbinder \
+            "$IMG" androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_fps=30 androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.1.1 \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 >/dev/null
+          GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH"
+          adb kill-server >/dev/null 2>&1 || true
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "gateway port=$PORT"
+          ok=0
+          for i in $(seq 1 30); do
+            timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+            echo "t=$(( i * 5 ))s adb=[$a]"
+            [ "$a" = "1" ] && { ok=1; break; }
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "BOOT FAILED"; exit 1; fi
+          echo "boot completed at $(( $(date +%s) - t0 ))s"
+          sleep 15
+          for i in 1 2 3 4 5 6 7 8; do
+            ap=$(docker exec p1 /system/bin/sh -c 'cat /data/adb/zelodroid/identity.applied 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
+            echo "identity.applied=[$ap]"
+            [ -n "$ap" ] && break
+            sleep 5
+          done
+          echo "model=[$(timeout 6 adb -s "$PORT" shell getprop ro.product.model | tr -d '\r')]"
+
+
+      - name: Run ZeloDroid Check app
+        run: |
+          set -euo pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "$APKURL" -o /tmp/check.apk
+          echo "$APKSHA  /tmp/check.apk" | sha256sum --check -
+          adb -s "$PORT" install -r -g /tmp/check.apk 2>&1 | tail -2
+          sleep 20
+          echo "=== HMA APP START (app-side ConfigManager pushes config.json to the system_server HMAService) ==="
+          adb -s "$PORT" shell am start -n com.tsng.hidemyapplist/icu.nullptr.hidemyapplist.ui.activity.MainActivity 2>&1 | tr -d '\r' | tail -2 || true
+          sleep 6
+          adb -s "$PORT" shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+          sleep 2
+          mkdir -p reports
+          run_check() {
+            adb -s "$PORT" shell am force-stop com.zelodroid.check >/dev/null 2>&1 || true
+            docker exec p1 /system/bin/sh -c 'rm -f /data/user/0/com.zelodroid.check/files/check-report.json' 2>/dev/null || true
+            adb -s "$PORT" shell am start -n com.zelodroid.check/.MainActivity 2>&1 | tr -d '\r' || true
+            for i in $(seq 1 60); do docker exec p1 test -f /data/user/0/com.zelodroid.check/files/check-report.json 2>/dev/null && break; sleep 2; done
+            docker exec p1 /system/bin/sh -c 'cat /data/user/0/com.zelodroid.check/files/check-report.json 2>/dev/null' > "$1" || true
+          }
+          run_check reports/check-report.json
+          if [ ! -s reports/check-report.json ]; then
+            echo "NO REPORT - logcat:"
+            adb -s "$PORT" logcat -d -s ZeloCheck:V 2>&1 | tail -20 || true
+            adb -s "$PORT" logcat -d 2>&1 | grep -i -E "zelodroid.check|checkprobe" | tail -20 || true
+            exit 1
+          fi
+          echo "=== CHECK SUMMARY ==="
+          jq -c '.summary' reports/check-report.json
+          echo "=== DEVICE ==="
+          jq -c '.device' reports/check-report.json
+          echo "=== NETWORK ==="
+          jq -c '.network' reports/check-report.json
+          echo "=== GPU ==="
+          jq -c '.gpu' reports/check-report.json
+          echo "=== GMS ==="
+          jq -c '.gms' reports/check-report.json
+          echo "=== APPS ==="
+          jq -r '"system " + (.apps.system.installed|tostring) + "/" + (.apps.system.total|tostring) + " google " + (.apps.google.installed|tostring) + "/" + (.apps.google.total|tostring) + " packages " + (.apps.packages_installed|tostring)' reports/check-report.json
+          jq -r '.apps.system.apps[] | select(.installed|not) | "MISSING system " + .name' reports/check-report.json
+          jq -r '.apps.google.apps[] | select(.installed|not) | "MISSING google " + .name' reports/check-report.json
+          echo "=== SUITES ==="
+          jq -r '.detect | "detect total " + (.total|tostring) + " flagged " + (.flagged|tostring)' reports/check-report.json
+          jq -r '.strongdetect | "strongdetect total " + (.total|tostring) + " flagged " + (.flagged|tostring) + " high " + (.high|tostring) + " medium " + (.medium|tostring) + " low " + (.low|tostring)' reports/check-report.json
+          jq -r '.adsprobe | "adsprobe total " + (.total|tostring) + " flagged " + (.flagged|tostring) + " high " + (.high|tostring) + " medium " + (.medium|tostring) + " low " + (.low|tostring)' reports/check-report.json
+          echo "=== FLAGGED ==="
+          for s in detect strongdetect adsprobe; do
+            jq -r --arg s "$s" '.[$s].checks[] | select(.flagged) | ($s + " | " + .id + " | " + (.verdict // "?") + " | " + .detail)' reports/check-report.json
+          done
+          echo "=== FLAGGED IDS ==="
+          jq -r '[.detect.checks[] | select(.flagged) | .id] | join(",")' reports/check-report.json
+          jq -r '[.strongdetect.checks[] | select(.flagged) | .id] | join(",")' reports/check-report.json
+          jq -r '[.adsprobe.checks[] | select(.flagged) | .id] | join(",")' reports/check-report.json
+          echo "=== CHECK DONE ==="
+
+
+      - name: V18 radio + BT probe
+        if: always()
+        run: |
+          set +e
+          set +o pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
+          D() { timeout 30 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
+          echo "=== V18 RADIO WAIT ==="
+          for i in $(seq 1 12); do
+            st=$(S "getprop gsm.sim.state; getprop gsm.operator.alpha; getprop gsm.operator.numeric; getprop gsm.version.baseband" | tr '\n' '|')
+            echo "t=$((i*5))s gsm=[$st]"
+            case "$st" in *READY*|*LOADED*) break;; esac
+            sleep 5
+          done
+          echo "=== V18 RADIO MOCK ==="
+          D 'cat /data/adb/zelodroid/radio-mock.log 2>/dev/null | tail -6'
+          D 'lshal 2>/dev/null | grep -i radio | head -6'
+          D 'ps -A | grep -iE "radio-mock|com.android.phone" | head -6'
+          echo "=== V18 TELEPHONY ==="
+          S 'dumpsys telephony.registry | grep -E "mServiceState|mSignalStrength|mCallState" | head -6'
+          S 'dumpsys isub 2>/dev/null | grep -iE "state|carrier|mccmnc" | head -8'
+          echo "=== V18 BT ==="
+          S 'dumpsys bluetooth_manager | grep -E "state:|address" | head -4'
+          echo "=== V19 CPU / CMDLINE / DMI ==="
+          S "cat /sys/devices/system/cpu/online; cat /sys/devices/system/cpu/possible; cat /sys/devices/system/cpu/present"
+          S "cat /proc/cmdline"
+          S "cat /proc/sys/kernel/osrelease; head -c 120 /proc/version; echo"
+          S "ls /sys/class/dmi 2>&1; ls /sys/firmware/efi 2>&1"
+          D "cat /data/adb/zelodroid/kernel-mount.log 2>/dev/null | tail -14"
+          echo "=== V20 NFC / MEMINFO ==="
+          S "dumpsys nfc 2>&1 | head -1"
+          D "cat /data/adb/zelodroid/nfc-mock.log 2>/dev/null | tail -8"
+          S "head -3 /proc/meminfo"
+          echo "=== V21 WIFI ==="
+          for i in $(seq 1 60); do
+            m=$(S "dumpsys wifi 2>&1 | grep -m1 'Current wifi mode'")
+            echo "wifi poll$i: [$m]"
+            case "$m" in *EnabledState*|*ConnectModeState*) break;; esac
+            sleep 5
+          done
+          S "dumpsys wifi 2>&1 | grep -m1 'Current wifi mode'; settings get global wifi_on"
+          S "cmd wifi status 2>&1 | head -4"
+          S "cmd wifi list-scan-results 2>&1 | head -4"
+          S "service list | grep -iE 'android.hardware.wifi.IWifi|wifinl80211|supplicant.ISupplicant' | head -5"
+          echo "--- root svc wifi enable ---"
+          D 'svc wifi enable 2>&1 | tail -1; sleep 4; settings get global wifi_on; dumpsys wifi 2>&1 | grep -m1 "Current wifi mode"'
+          echo "--- shell svc wifi enable ---"
+          S "svc wifi enable 2>&1 | tail -1; sleep 4; settings get global wifi_on; dumpsys wifi 2>&1 | grep -m1 'Current wifi mode'"
+          S "logcat -d | grep -iE 'WifiService|WifiController|WifiShell|CMD_WIFI|enforceChange|SecurityException|Permission' | tail -16"
+          D "cat /data/adb/zelodroid/wifi-start.log 2>/dev/null | tail -6"
+          S "ip -o link 2>&1 | head -8; ls /sys/class/net 2>&1"
+          echo "=== V21 WIFI DONE ==="
+          echo "=== V18 RADIO DONE ==="
+
+      - name: Diag HMA + proc maps + denylist + procfilter
+        if: always()
+        run: |
+          set +e
+          set +o pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
+          D() { timeout 30 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
+          echo "=== HMA FILES ==="
+          D 'ls -lZ /data/user/0/com.tsng.hidemyapplist/files/ 2>&1; echo ---; grep -o com.zelodroid.check /data/user/0/com.tsng.hidemyapplist/files/config.json 2>&1 | head -3; echo ---; wc -c /data/user/0/com.tsng.hidemyapplist/files/config.json 2>&1'
+          echo "=== HMA CONFIG HEAD ==="
+          D 'head -c 600 /data/user/0/com.tsng.hidemyapplist/files/config.json 2>&1'
+          echo "=== HMA APP STATE ==="
+          D 'ps -A | grep -iE "hidemy|zelodroid.check" | head -5'
+          S 'pm list packages | grep -iE "hidemy|magisk|zelodroid.check" | head -8'
+          echo "=== LSPD / VECTOR FILES ==="
+          D 'ls -l /data/adb/lspd/log/ 2>&1; echo ---MODULES---; cat /data/adb/lspd/log/modules_*.log 2>/dev/null | tail -40; echo ---VERBOSE---; ls /data/adb/lspd/log/verbose_*.log 2>/dev/null | tail -1 | xargs -r grep -iE "hidemy|HMA|zelodroid|check" 2>/dev/null | tail -50'
+          echo "=== HMA PACKAGE ==="
+          S 'dumpsys package com.tsng.hidemyapplist 2>&1 | grep -iE "versionName|versionCode|codePath|primaryCpuAbi|flags" | head -8'
+          echo "=== HMA APP DIR ==="
+          D 'ls -la /data/user/0/com.tsng.hidemyapplist/ 2>&1 | head -14; ls -la /data/user/0/com.tsng.hidemyapplist/shared_prefs 2>&1 | head -8; cat /data/user/0/com.tsng.hidemyapplist/shared_prefs/*.xml 2>/dev/null | head -40'
+          echo "=== HMA SYSTEM_SERVER DATA DIR (/data/misc/hide_my_applist_*) ==="
+          D 'ls -la /data/misc/ 2>&1 | grep -i hide_my_applist; for d in /data/misc/hide_my_applist_*; do [ -d "$d" ] || continue; echo "== $d"; ls -la "$d" 2>&1 | head -8; head -c 400 "$d/config.json" 2>&1; echo; done'
+          echo "=== LOGCAT HMA SERVICE ==="
+          S "logcat -d | grep -iE 'HMA-Service|HMA-UserService|HMA-XposedEntry|ConfigManager|ServiceClient|hide_my_applist' | tail -30"
+          echo "=== LOGCAT HMA / VECTOR / ZYGISK ==="
+          S "logcat -d | grep -iE 'hidemyapplist|LSPosed|Vector|lspd|Zygisk|ProcFilter' | grep -viE 'Nearby|Bluetooth' | tail -50"
+          echo "=== CHECK PROCESS MAPS ==="
+          D 'P=$(pidof com.zelodroid.check); echo pid=$P; cat /proc/$P/maps 2>/dev/null | grep -iE "zygisk|lspd|magisk|data/adb" | head -24'
+          echo "=== CHECK PROCESS MOUNTINFO ==="
+          D 'P=$(pidof com.zelodroid.check); cat /proc/$P/mountinfo 2>/dev/null | grep -iE "magisk|data/adb|overlay" | head -12'
+          echo "=== DENYLIST ==="
+          D '/data/adb/magisk/magisk --denylist ls 2>&1 | grep -iE "check|magisk|hidemy|zelodroid" | head -14'
+          echo "=== PROCFILTER ==="
+          D 'cat /data/adb/modules/zelodroid_procfilter/targets.txt 2>&1 | tail -14'
+          D 'ls -l /data/adb/modules/zelodroid_procfilter/ /data/adb/modules/zelodroid_procfilter/zygisk 2>&1 | head -20'
+          D 'cat /data/adb/modules/zelodroid_procfilter/module.prop 2>&1'
+          echo "=== MODULES ==="
+          D 'ls /data/adb/modules 2>&1'
+          echo "=== DIAG DONE ==="
+
+      - name: Upload check reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-v5-reports
+          path: reports/
+          retention-days: 30
+
