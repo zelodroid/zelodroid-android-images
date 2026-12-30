@@ -82,10 +82,8 @@ jobs:
           PFZ=/data/adb/modules/zelodroid_procfilter/zygisk
           if [ -f /stage/procfilter/arm64-v8a.so ] && [ -d "$PFZ" ]; then cp /stage/procfilter/arm64-v8a.so "$PFZ/arm64-v8a.so"; chmod 0644 "$PFZ/arm64-v8a.so"; ls -la "$PFZ"; fi
           if [ -f /stage/gpu-libs/libGLESv2_angle.so ] && [ -f /stage/gpu-libs/vulkan.pastel.so ]; then
-            for f in $(find /data/adb/modules ( -name libGLESv2_angle.so -o -name vulkan.pastel.so )); do
-              if [ "$(basename "$f")" = "vulkan.pastel.so" ]; then cp /stage/gpu-libs/vulkan.pastel.so "$f"; else cp /stage/gpu-libs/libGLESv2_angle.so "$f"; fi
-              chmod 0644 "$f"
-            done
+            find /data/adb/modules -name libGLESv2_angle.so -exec cp /stage/gpu-libs/libGLESv2_angle.so {} \; -exec chmod 0644 {} \;
+            find /data/adb/modules -name vulkan.pastel.so -exec cp /stage/gpu-libs/vulkan.pastel.so {} \; -exec chmod 0644 {} \;
             echo gpu-libs-overlaid
           fi
           rm -f /data/adb/zelodroid/identity.applied
