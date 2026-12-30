@@ -1,0 +1,155 @@
+name: V17 stage verify - radio HAL restored (umask-proof) on golden-v5
+
+# Answers P6c: which container / server / cloud-VM tells a booted ZeloDroid
+# Android 14 device still exposes (ro.boot.redroid_*, ro.hardware.*, redroid
+# build names, /proc/cmdline, /proc/cpuinfo, /sys/devices/system/cpu/online,
+# /proc/meminfo, /proc/uptime, DMI / device-tree / hypervisor / virtio,
+# uname release, battery, display mode), and whether Magisk resetprop can
+# delete a property without notifying init. Shell-level only: the browser
+# level (hardwareConcurrency, deviceMemory, WebGL) is the P6b workflow.
+#
+# Drop this file into zelodroid/zelodroid-android-images .github/workflows/
+# and dispatch it (workflow_dispatch only; no inputs). The whole dump prints
+# under "=== P6C ..." markers in the job log.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:b1b2fcf60640be0f8b480abc8ad28991326d3802088ff7379161320636b3cdb6
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
+  TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v17.tar.gz
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Prep (image, gateway, binder slot, lab)
+        run: |
+          set -euo pipefail
+          mkdir -p dbg/gateway
+          for f in Dockerfile gateway.py link.sh phone-lockdown.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/zelodroid/zelodroid-android-images/main/dbg/gateway/$f" -o "dbg/gateway/$f"
+          done
+          git clone --depth 1 --branch phase10-production https://github.com/hostinger348/redroid-arm-testing lab
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq adb jq >/dev/null
+          docker pull --quiet "$IMG"
+          docker build -q -t zelodroid-provider-gateway:session dbg/gateway
+          sudo bash lab/infra/provision/runtime-slots.sh 1 /var/lib/fleet/binderfs
+          printf '{"mode":"direct","dns_ip":"1.1.1.1"}\n' > gw.json
+
+      - name: Stage C2 worker identity + boot
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          docker volume create dbgvol >/dev/null
+          docker run --rm --network none -v dbgvol:/data -v /tmp/tpl.tar:/template.tar:ro ubuntu:24.04 \
+            sh -ec "tar --numeric-owner --acls --xattrs -C /data -xpf /template.tar && touch /data/.zelodroid-template-ready"
+          rm -f /tmp/tpl.tar
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 "$STAGEURL" -o /tmp/stage.tar.gz
+          rm -rf /tmp/stage && mkdir -p /tmp/stage && tar -xzf /tmp/stage.tar.gz -C /tmp/stage
+          docker run --rm --network none -v dbgvol:/data -v /tmp/stage:/stage:ro ubuntu:24.04 sh -ec 'set -e
+          mkdir -p /data/adb/modules /data/adb/zelodroid /data/adb/zelosensor
+          rm -rf /data/adb/modules/zelodroid_identity
+          cp -a /stage/module /data/adb/modules/zelodroid_identity
+          rm -f /data/adb/modules/zelodroid_identity/proxy.conf
+          for d in playintegrityfix playintegrityfork; do mkdir -p /data/adb/modules/$d; cp /stage/pif/custom.pif.prop /data/adb/modules/$d/custom.pif.prop; done
+          cp /stage/sensors.json /data/adb/zelosensor/config.json
+          cp /stage/location.conf /data/adb/zelodroid/location.conf
+          cp /stage/sms.conf /data/adb/zelodroid/sms.conf
+          mkdir -p /data/adb/modules/devicespooflab/config
+          touch /data/adb/modules/devicespooflab/config/boot_guard_off
+          rm -rf /data/adb/modules/zelodroid_selinux /data/adb/modules/zelodroid_telephony /data/adb/modules/zelodroid_nfc
+          cp -a /stage/selinux-module /data/adb/modules/zelodroid_selinux
+          cp -a /stage/telephony-module /data/adb/modules/zelodroid_telephony
+          cp -a /stage/nfc-module /data/adb/modules/zelodroid_nfc
+          chmod 0755 /data/adb/modules/zelodroid_identity/*.sh /data/adb/modules/zelodroid_selinux/*.sh /data/adb/modules/zelodroid_selinux/system/bin/getenforce
+          chmod 0755 /data/adb/modules/zelodroid_identity/system/vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim 2>/dev/null || true
+          chmod 0755 /data/adb/modules/zelodroid_identity/radio-mock 2>/dev/null || true
+          chmod 0644 /data/adb/modules/zelodroid_identity/module.prop /data/adb/modules/zelodroid_identity/system.prop /data/adb/modules/zelodroid_identity/kernel-version /data/adb/modules/zelodroid_identity/kernel-release
+          rm -f /data/adb/zelodroid/identity.applied
+          echo identity-staged'
+          mkdir -p ~/.android
+          adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
+          docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
+            sh -ec 'mkdir -p /data/misc/adb && touch /data/misc/adb/adb_keys && { grep -qxF "$(cat /adbkey.pub)" /data/misc/adb/adb_keys || cat /adbkey.pub >> /data/misc/adb/adb_keys; } && chmod 640 /data/misc/adb/adb_keys && chown 1000:2000 /data/misc/adb/adb_keys'
+          PID_=11111111-1111-4111-8111-111111111111
+          docker run -d --name g1 --label com.zelodroid.gateway-profile="$PID_" --cap-add NET_ADMIN \
+            --sysctl net.ipv4.ip_forward=0 --memory 200m --cpus 1 -p 127.0.0.1::5555 \
+            -e SLOT=1 -e "PROFILE_ID=$PID_" -v "$PWD/gw.json:/run/gateway/config.json:ro" \
+            zelodroid-provider-gateway:session >/dev/null
+          docker run -d --privileged --name p1 --label com.zelodroid.runtime-slot=1 \
+            --cpus 4 --memory 6g --network none \
+            -v dbgvol:/data -v /var/lib/fleet/binderfs/1:/dev/binderfs \
+            -v /var/lib/fleet/binderfs/1/binder:/dev/binder \
+            -v /var/lib/fleet/binderfs/1/hwbinder:/dev/hwbinder \
+            -v /var/lib/fleet/binderfs/1/vndbinder:/dev/vndbinder \
+            "$IMG" androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_fps=30 androidboot.redroid_net_ndns=1 androidboot.redroid_net_dns1=10.0.1.1 \
+            androidboot.redroid_width=1080 androidboot.redroid_height=2400 >/dev/null
+          GW=$(docker inspect --format '{{.State.Pid}}' g1); PH=$(docker inspect --format '{{.State.Pid}}' p1)
+          docker run --rm --privileged --pid host --network host --entrypoint /bin/sh \
+            zelodroid-provider-gateway:session /usr/local/bin/link.sh 1 "$GW" "$PH"
+          adb kill-server >/dev/null 2>&1 || true
+          PORT=$(docker port g1 5555/tcp 2>&1 || true)
+          echo "gateway port=$PORT"
+          ok=0
+          for i in $(seq 1 30); do
+            timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
+            a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+            echo "t=$(( i * 5 ))s adb=[$a]"
+            [ "$a" = "1" ] && { ok=1; break; }
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then echo "BOOT FAILED"; exit 1; fi
+          echo "boot completed at $(( $(date +%s) - t0 ))s"
+          sleep 15
+          for i in 1 2 3 4 5 6 7 8; do
+            ap=$(docker exec p1 /system/bin/sh -c 'cat /data/adb/zelodroid/identity.applied 2>/dev/null' 2>/dev/null | tr -d '\r' || true)
+            echo "identity.applied=[$ap]"
+            [ -n "$ap" ] && break
+            sleep 5
+          done
+          echo "model=[$(timeout 6 adb -s "$PORT" shell getprop ro.product.model | tr -d '\r')]"
+
+
+      - name: V17 radio checks
+        if: always()
+        run: |
+          set +e
+          set +o pipefail
+          PORT=$(docker port g1 5555/tcp | head -1)
+          adb connect "$PORT" >/dev/null 2>&1 || true
+          S() { timeout 25 adb -s "$PORT" shell "$@" < /dev/null 2>&1 | tr -d '\r' || true; }
+          D() { timeout 30 docker exec p1 /system/bin/sh -c "$1" 2>&1 | tr -d '\r' || true; }
+          echo "=== V17 MODES ==="
+          D "ls -l /vendor/etc/vintf/manifest/zelodroid-radio.xml /data/adb/modules/zelodroid_identity/radio-mock /data/adb/modules/zelodroid_identity/radio-start.sh 2>&1; ls -ld /vendor/etc/vintf/manifest 2>&1"
+          echo "=== V17 RADIO WAIT ==="
+          for i in $(seq 1 14); do
+            st=$(S "getprop gsm.sim.state; getprop gsm.operator.alpha; getprop gsm.operator.numeric; getprop gsm.version.baseband" | tr '\n' '|')
+            ns=$(S "getprop ro.radio.noril")
+            echo "t=$((i*5))s noril=[$ns] gsm=[$st]"
+            case "$st" in *READY*|*LOADED*) break;; esac
+            sleep 5
+          done
+          echo "=== V17 RADIO MOCK ==="
+          S "logcat -d -s radio-mock | tail -6"
+          D "cat /data/adb/zelodroid/radio-mock.log 2>/dev/null | tail -8"
+          D "lshal 2>/dev/null | grep -i 'android.hardware.radio' | head -6"
+          D "ps -A | grep -E 'radio-mock|com.android.phone' | head -6"
+          echo "=== V17 TELEPHONY ==="
+          S "dumpsys telephony.registry | grep -E 'mServiceState|mSignalStrength|mCallState' | head -6"
+          S "dumpsys isub 2>/dev/null | grep -iE 'state|carrier|mccmnc' | head -8"
+          echo "=== V17 BT REGRESSION ==="
+          S "dumpsys bluetooth_manager | grep -E 'state:|address' | head -4"
+          echo "=== V17 CRASH SANITY ==="
+          S "logcat -d -b crash -t 200 | grep -iE 'Abort message|Cmdline' | tail -8"
+          echo "=== V17 DONE ==="
