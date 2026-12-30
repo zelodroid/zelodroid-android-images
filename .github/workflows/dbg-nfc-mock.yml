@@ -79,12 +79,13 @@ jobs:
           NDK=$(ls -d "$PWD"/ndk/android-ndk-*)
           CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++"
           mkdir -p dist
-          "$CXX" -std=c++17 -O2 -fPIE -pie -o dist/nfc-mock.bin nfc-mock/nfc_mock.cpp -lbinder_ndk -llog
+          "$CXX" -std=c++17 -O2 -fPIE -pie -o dist/nfc-mock.bin nfc-mock/nfc_mock.cpp -lbinder_ndk -llog -ldl
           cp nfc-mock/zelodroid-nfc.xml nfc-mock/zelodroid-nfc.rc dist/
           ls -la dist
           (file dist/nfc-mock.bin || true)
           sha256sum dist/nfc-mock.bin
           "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump" -T dist/nfc-mock.bin | grep -E "AIBinder_markVintfStability|AServiceManager_addService|AIBinder_prepareTransaction|AIBinder_transact|AIBinder_Class_define" || true
+          strings dist/nfc-mock.bin | grep -E "ABinderProcess_setThreadPoolMaxThreadCount|ABinderProcess_startThreadPool|ABinderProcess_joinThreadPool|AServiceManager_addService|AIBinder_markVintfStability" | sort -u || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
