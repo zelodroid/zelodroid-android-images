@@ -39,7 +39,7 @@ jobs:
           docker volume rm -f rd_data >/dev/null 2>&1 || true
           docker volume create rd_data >/dev/null
           docker run -d --privileged --name rd -p 127.0.0.1:5555:5555 -v rd_data:/data "${binder_args[@]}" \
-            "ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321" \
+            "ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f" \
             androidboot.hardware=redroid androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400 androidboot.redroid_dpi=420 >/dev/null
           t0=$(date +%s)
