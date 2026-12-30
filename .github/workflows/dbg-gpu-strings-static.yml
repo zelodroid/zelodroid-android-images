@@ -45,13 +45,15 @@ jobs:
           tar -tf /tmp/tpl.tar | grep -iE "gpu|vulkan|angle|egl|swiftshader" | head -60 > /tmp/gpu/tpl-list.txt || true
           cat /tmp/gpu/tpl-list.txt
           mkdir -p /tmp/tplx
-          tar -xf /tmp/tpl.tar -C /tmp/tplx --wildcards 'data/adb/modules/zelodroid_gpu*' 'data/adb/modules/zelodroid_gpu/*' 2>/dev/null || tar -xf /tmp/tpl.tar -C /tmp/tplx 2>/dev/null || true
-          find /tmp/tplx -maxdepth 8 -type f | head -60
-          G=/tmp/tplx/data/adb/modules/zelodroid_gpu
+          tar -xf /tmp/tpl.tar -C /tmp/tplx './adb/modules/zelodroid_gpu' 2>/dev/null || true
+          tar -xf /tmp/tpl.tar -C /tmp/tplx './adb/modules/zelodroid_gpu/*' 2>/dev/null || true
+          find /tmp/tplx -maxdepth 8 -type f > /tmp/gpu/tpl-files.txt 2>/dev/null || true
+          head -60 /tmp/gpu/tpl-files.txt || true
+          G=/tmp/tplx/adb/modules/zelodroid_gpu
           if [ -d "$G" ]; then
             cp -a "$G"/. /tmp/gpu/tpl/
             echo "=== zelodroid_gpu module tree ==="
-            find "$G" -type f -o -type l | sort | while read -r f; do ls -la "$f"; done
+            find "$G" \( -type f -o -type l \) -exec ls -la {} \; 2>/dev/null | head -40 || true
             echo "=== module.prop ==="
             cat "$G/module.prop" 2>/dev/null || true
             for s in post-fs-data.sh service.sh system.prop customize.sh uninstall.sh; do
