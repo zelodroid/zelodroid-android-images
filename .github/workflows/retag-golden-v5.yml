@@ -1,9 +1,9 @@
-name: Retag android-14-golden-v5 to the bootable v5 manifest (9ba6960f)
+name: Retag android-14-golden-v5 to the bootable v5 manifest (b1b2fcf6)
 
 # The overlay variant of v5 (ecb96fd9) crash-loops in PackageManagerService
 # (resources.arsc alignment warnings on every system APK + framework-res), so
 # the bootable v5 manifest (Chrome 159 arm64 + Google WebView 159 installed,
-# digest 9ba6960f...) becomes the android-14-golden-v5 tag again.
+# digest b1b2fcf6...) becomes the android-14-golden-v5 tag again.
 
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ jobs:
       - name: Retag and push
         run: |
           set -euo pipefail
-          SRC="ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f"
+          SRC="ghcr.io/zelodroid/zelodroid-android-images@sha256:b1b2fcf60640be0f8b480abc8ad28991326d3802088ff7379161320636b3cdb6"
           TAG="ghcr.io/zelodroid/zelodroid-android-images:android-14-golden-v5"
           docker pull --quiet "$SRC"
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
