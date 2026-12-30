@@ -69,11 +69,17 @@
 // ("VINTF declaration error") and the framework cannot transact with it.
 
 #include <android/binder_ibinder.h>
-#include <android/binder_manager.h>
 #include <android/binder_parcel.h>
-#include <android/binder_process.h>
 #include <android/binder_status.h>
 #include <android/log.h>
+
+// The manager/process helpers live in the AOSP platform libbinder_ndk headers
+// (binder_manager.h / binder_process.h), which the public NDK does not ship;
+// the device exports them from libbinder_ndk.so, so declare the subset used here.
+extern "C" binder_status_t AServiceManager_addService(AIBinder* binder, const char* instance);
+extern "C" void ABinderProcess_setThreadPoolMaxThreadCount(uint32_t numThreads);
+extern "C" void ABinderProcess_startThreadPool(void);
+extern "C" void ABinderProcess_joinThreadPool(void);
 
 #include <cstdint>
 #include <mutex>
