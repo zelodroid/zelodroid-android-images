@@ -233,6 +233,12 @@ jobs:
           D "cat /data/adb/zelodroid/nfc-mock.log 2>/dev/null | tail -8"
           S "head -3 /proc/meminfo"
           echo "=== V21 WIFI ==="
+          for i in $(seq 1 40); do
+            m=$(S "dumpsys wifi 2>&1 | grep -m1 'Current wifi mode'")
+            echo "wifi poll$i: [$m]"
+            case "$m" in *EnabledState*|*ConnectModeState*) break;; esac
+            sleep 5
+          done
           S "dumpsys wifi 2>&1 | grep -m1 'Current wifi mode'; settings get global wifi_on"
           S "cmd wifi status 2>&1 | head -4"
           S "cmd wifi list-scan-results 2>&1 | head -4"
