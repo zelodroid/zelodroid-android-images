@@ -61,6 +61,12 @@ jobs:
       - name: Build procfilter v2 (build.sh, ShadowHook v2.0.1 static)
         run: |
           set -euo pipefail
+          # ShadowHook's CMake requires 4.0+, newer than the runner's default.
+          curl -fsSL -o /tmp/cmake.tar.gz \
+            https://github.com/Kitware/CMake/releases/download/v4.0.2/cmake-4.0.2-linux-x86_64.tar.gz
+          tar -xzf /tmp/cmake.tar.gz -C /tmp
+          export PATH="/tmp/cmake-4.0.2-linux-x86_64/bin:$PATH"
+          cmake --version
           NDK=$(ls -d "$PWD"/ndk/android-ndk-*)
           mkdir -p dist
           bash procfilter/build.sh --ndk "$NDK" --out "$PWD/dist/arm64-v8a.so"
