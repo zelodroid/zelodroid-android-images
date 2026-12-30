@@ -22,7 +22,7 @@ env:
   IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:b1b2fcf60640be0f8b480abc8ad28991326d3802088ff7379161320636b3cdb6
   TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
   TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
-  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v15.tar.gz
+  STAGEURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/c2-stage-sample-20261228/c2-stage-pixel7-v16.tar.gz
   APKURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/check-app-0.6.0/zelodroid-check-0.6.0.apk
   APKSHA: 5f5aa3bb0297ebf04f69a5239817ff381a6ad420883ec63a4f0221ad12ff40d6
 
@@ -78,6 +78,13 @@ jobs:
           chmod 0644 /data/adb/modules/zelodroid_identity/module.prop /data/adb/modules/zelodroid_identity/system.prop /data/adb/modules/zelodroid_identity/kernel-version /data/adb/modules/zelodroid_identity/kernel-release
           rm -f /data/adb/zelodroid/identity.applied
           echo identity-staged'
+          # Hide My Applist config merge (worker parity with stageHMAConfig):
+          # complete the zelodroid-tools template and scope the targets so the
+          # root/hiding tools are hidden from GMS, the stores and the checker.
+          docker run --rm --network none -v dbgvol:/data ubuntu:24.04 sh -ec 'cat /data/user/0/com.tsng.hidemyapplist/files/config.json 2>/dev/null || cat /data/data/com.tsng.hidemyapplist/files/config.json 2>/dev/null || true' > /tmp/hma-in.json
+          echo 'aW1wb3J0IGZzIGZyb20gJ25vZGU6ZnMnOwpjb25zdCBbLCAsIGlucCwgb3V0cF0gPSBwcm9jZXNzLmFyZ3Y7CmNvbnN0IHJhdyA9IGZzLnJlYWRGaWxlU3luYyhpbnAsICd1dGY4Jyk7CmlmICghcmF3LnRyaW0oKSkgeyBmcy53cml0ZUZpbGVTeW5jKG91dHAsICcnKTsgcHJvY2Vzcy5leGl0KDApOyB9CmNvbnN0IGNmZyA9IEpTT04ucGFyc2UocmF3KTsKaWYgKGNmZy5jb25maWdWZXJzaW9uID09PSB1bmRlZmluZWQpIGNmZy5jb25maWdWZXJzaW9uID0gNjU7CmNmZy50ZW1wbGF0ZXMgPSBjZmcudGVtcGxhdGVzIHx8IHt9Owpjb25zdCB0cGwgPSBjZmcudGVtcGxhdGVzWyd6ZWxvZHJvaWQtdG9vbHMnXSB8fCB7fTsKaWYgKHRwbC5pc1doaXRlbGlzdCA9PT0gdW5kZWZpbmVkKSB0cGwuaXNXaGl0ZWxpc3QgPSBmYWxzZTsKY29uc3QgdG9vbHMgPSBuZXcgU2V0KEFycmF5LmlzQXJyYXkodHBsLmFwcExpc3QpID8gdHBsLmFwcExpc3QgOiBbXSk7CmZvciAoY29uc3QgbiBvZiBbJ2NvbS50b3Bqb2hud3UubWFnaXNrJywgJ29yZy5sc3Bvc2VkLm1hbmFnZXInLCAnb3JnLm1hdHJpeC52ZWN0b3IubWFuYWdlcicsICdjb20udHNuZy5oaWRlbXlhcHBsaXN0JywgJ2NvbS56ZWxvZHJvaWQuemVsb3NlbnNvcicsICdjb20uemVsb2Ryb2lkLmJ1aWxkaG9vaycsICdjb20uemVsb2Ryb2lkLm1vY2tsb2NhdGlvbicsICdjb20uemVsb2Ryb2lkLnNlbnNvcnByb2JlJywgJ2NvbS56ZWxvZHJvaWQuZGV0ZWN0JywgJ2NvbS56ZWxvZHJvaWQuc3Ryb25nZGV0ZWN0JywgJ2NvbS56ZWxvZHJvaWQuYWRzcHJvYmUnXSkgdG9vbHMuYWRkKG4pOwp0cGwuYXBwTGlzdCA9IFsuLi50b29sc10uc29ydCgpOwpjZmcudGVtcGxhdGVzWyd6ZWxvZHJvaWQtdG9vbHMnXSA9IHRwbDsKY2ZnLnNjb3BlID0gY2ZnLnNjb3BlIHx8IHt9Owpmb3IgKGNvbnN0IHBrZyBvZiBbJ2NvbS5nb29nbGUuYW5kcm9pZC5nbXMnLCAnY29tLmFuZHJvaWQudmVuZGluZycsICdjb20uZ29vZ2xlLmFuZHJvaWQuZ3NmJywgJ2NvbS56ZWxvZHJvaWQuY2hlY2snXSkgewogIGNvbnN0IGUgPSBjZmcuc2NvcGVbcGtnXSB8fCB7fTsKICBpZiAoZS51c2VXaGl0ZWxpc3QgPT09IHVuZGVmaW5lZCkgZS51c2VXaGl0ZWxpc3QgPSBmYWxzZTsKICBpZiAoZS5leGNsdWRlU3lzdGVtQXBwcyA9PT0gdW5kZWZpbmVkKSBlLmV4Y2x1ZGVTeXN0ZW1BcHBzID0gdHJ1ZTsKICBpZiAoIUFycmF5LmlzQXJyYXkoZS5leHRyYUFwcExpc3QpKSBlLmV4dHJhQXBwTGlzdCA9IFtdOwogIGNvbnN0IGFwcGxpZWQgPSBBcnJheS5pc0FycmF5KGUuYXBwbHlUZW1wbGF0ZXMpID8gZS5hcHBseVRlbXBsYXRlcyA6IFtdOwogIGlmICghYXBwbGllZC5pbmNsdWRlcygnemVsb2Ryb2lkLXRvb2xzJykpIGFwcGxpZWQucHVzaCgnemVsb2Ryb2lkLXRvb2xzJyk7CiAgZS5hcHBseVRlbXBsYXRlcyA9IGFwcGxpZWQ7CiAgY2ZnLnNjb3BlW3BrZ10gPSBlOwp9CmZzLndyaXRlRmlsZVN5bmMob3V0cCwgSlNPTi5zdHJpbmdpZnkoY2ZnKSArICdcbicpOwpjb25zb2xlLmxvZygnSE1BIG1lcmdlIG9rOyB0ZW1wbGF0ZXMnLCBPYmplY3Qua2V5cyhjZmcudGVtcGxhdGVzKS5sZW5ndGgsICdzY29wZScsIE9iamVjdC5rZXlzKGNmZy5zY29wZSkubGVuZ3RoKTsK' | base64 -d > /tmp/hma-merge.mjs
+          node /tmp/hma-merge.mjs /tmp/hma-in.json /tmp/hma-out.json || true
+          docker run --rm --network none -v dbgvol:/data -v /tmp/hma-out.json:/hma.json:ro ubuntu:24.04 sh -ec 'D=/data/user/0/com.tsng.hidemyapplist; [ -d "$D/files" ] || D=/data/data/com.tsng.hidemyapplist; if [ -d "$D/files" ] && [ -s /hma.json ]; then cp /hma.json "$D/files/config.json"; chown "$(stat -c %u:%g "$D" 2>/dev/null || echo 1000:1000)" "$D/files/config.json" 2>/dev/null || true; chmod 600 "$D/files/config.json"; echo HMA-merged; ls -la "$D/files"; else echo HMA-config-or-app-missing; fi'
           mkdir -p ~/.android
           adb keygen ~/.android/adbkey >/dev/null 2>&1 || true
           docker run --rm --network none -v dbgvol:/data -v ~/.android/adbkey.pub:/adbkey.pub:ro ubuntu:24.04 \
@@ -130,6 +137,7 @@ jobs:
           curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "$APKURL" -o /tmp/check.apk
           echo "$APKSHA  /tmp/check.apk" | sha256sum --check -
           adb -s "$PORT" install -r -g /tmp/check.apk 2>&1 | tail -2
+          sleep 20
           mkdir -p reports
           run_check() {
             adb -s "$PORT" shell am force-stop com.zelodroid.check >/dev/null 2>&1 || true
