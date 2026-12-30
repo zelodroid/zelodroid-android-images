@@ -94,7 +94,7 @@ jobs:
           unzip -lv /tmp/v5work/ZeloWebViewOverlay-aligned.apk | grep -E "Method|resources.arsc|Length" | head -8
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/v5work/ovkey.pem -out /tmp/v5work/ovcert.pem -days 3650 -subj "/CN=ZeloDroid WebView Overlay" 2>/dev/null
           openssl pkcs8 -topk8 -inform PEM -outform DER -in /tmp/v5work/ovkey.pem -out /tmp/v5work/ovkey.pk8 -nocrypt
-          apksigner sign --key /tmp/v5work/ovkey.pk8 --cert /tmp/v5work/ovcert.pem --min-sdk-30 --out /tmp/v5work/ZeloWebViewOverlay.apk /tmp/v5work/ZeloWebViewOverlay-aligned.apk
+          apksigner sign --key /tmp/v5work/ovkey.pk8 --cert /tmp/v5work/ovcert.pem --min-sdk-version 30 --out /tmp/v5work/ZeloWebViewOverlay.apk /tmp/v5work/ZeloWebViewOverlay-aligned.apk
           apksigner verify --verbose /tmp/v5work/ZeloWebViewOverlay.apk | head -5
           unzip -lv /tmp/v5work/ZeloWebViewOverlay.apk | grep -E "Method|resources.arsc" | head -4
           docker exec bld /busybox sh -c 'mkdir -p /system/product/overlay/ZeloWebViewOverlay'
