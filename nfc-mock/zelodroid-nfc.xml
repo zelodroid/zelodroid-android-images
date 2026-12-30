@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P5 lab overlay (nfc-mock): device VINTF manifest fragment for the staged
+     AIDL NFC HAL (same content as AOSP hardware/interfaces/nfc/aidl/default/
+     nfc-service-example.xml). Magisk mounts this at
+     /vendor/etc/vintf/manifest/zelodroid-nfc.xml (module path
+     system/vendor/etc/vintf/manifest/zelodroid-nfc.xml).
+     servicemanager requires this declaration for a VINTF-stable
+     registration of android.hardware.nfc.INfc/default ("VINTF declaration
+     error" otherwise) and hwservicemanager/libvintf must be able to READ the
+     file: keep it 0644 and its directories 0755 (the 0.7.1-0.7.18 live boot
+     loop was a 0600 fragment unreadable by uid 1000). -->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.nfc</name>
+        <fqname>INfc/default</fqname>
+    </hal>
+</manifest>
