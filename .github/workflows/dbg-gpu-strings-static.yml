@@ -1,0 +1,129 @@
+name: GPU strings static extract (golden-v5 libs + template zelodroid_gpu overlay)
+
+# No boot: docker create + docker cp the GPU libs out of the golden-v5 image,
+# extract the template's zelodroid_gpu Magisk module overlay libs from the
+# template tar, diff them and scan both for SwiftShader / LLVM / vendor tells
+# (offsets + byte context). Uploads everything as an artifact so the patched
+# builds can be done offline and verified by dbg-gpu-strings.yml.
+# workflow_dispatch only; no inputs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMG: ghcr.io/zelodroid/zelodroid-android-images@sha256:b1b2fcf60640be0f8b480abc8ad28991326d3802088ff7379161320636b3cdb6
+  TURL: https://github.com/zelodroid/zelodroid-android-images/releases/download/android-14-golden-v3/zelodroid-data-template-android-14.tar
+  TSHA: de70546dfa16535faf9057e513f26842d2261dea1fb983e4854d70708790193e
+
+jobs:
+  extract:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - name: Pull image + extract GPU libs
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$IMG"
+          cid=$(docker create "$IMG")
+          rm -rf /tmp/gpu && mkdir -p /tmp/gpu/pristine /tmp/gpu/tpl
+          docker cp "$cid":/vendor/lib64/hw/vulkan.pastel.so /tmp/gpu/pristine/vulkan.pastel.so
+          docker cp "$cid":/vendor/lib64/egl/libEGL_angle.so /tmp/gpu/pristine/libEGL_angle.so
+          docker cp "$cid":/vendor/lib64/egl/libGLESv2_angle.so /tmp/gpu/pristine/libGLESv2_angle.so
+          echo "=== EGL DIR ==="
+          docker cp "$cid":/vendor/lib64/egl /tmp/gpu/pristine/egl 2>&1 | tail -1 || true
+          ls -la /tmp/gpu/pristine/egl 2>/dev/null | head -20 || true
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+
+      - name: Extract template zelodroid_gpu overlay
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 3 --proto '=https' "$TURL" -o /tmp/tpl.tar
+          echo "$TSHA  /tmp/tpl.tar" | sha256sum --check -
+          tar -tf /tmp/tpl.tar | grep -iE "gpu|vulkan|angle|egl|swiftshader" | head -60 > /tmp/gpu/tpl-list.txt || true
+          cat /tmp/gpu/tpl-list.txt
+          mkdir -p /tmp/tplx
+          tar -xf /tmp/tpl.tar -C /tmp/tplx --wildcards 'data/adb/modules/zelodroid_gpu*' 'data/adb/modules/zelodroid_gpu/*' 2>/dev/null || tar -xf /tmp/tpl.tar -C /tmp/tplx 2>/dev/null || true
+          find /tmp/tplx -maxdepth 8 -type f | head -60
+          G=/tmp/tplx/data/adb/modules/zelodroid_gpu
+          if [ -d "$G" ]; then
+            cp -a "$G"/. /tmp/gpu/tpl/
+            echo "=== zelodroid_gpu module tree ==="
+            find "$G" -type f -o -type l | sort | while read -r f; do ls -la "$f"; done
+            echo "=== module.prop ==="
+            cat "$G/module.prop" 2>/dev/null || true
+            for s in post-fs-data.sh service.sh system.prop customize.sh uninstall.sh; do
+              if [ -f "$G/$s" ]; then echo "=== $s ==="; cat "$G/$s" | head -40; fi
+            done
+          else
+            echo "NO zelodroid_gpu module in template tar"
+            tar -tf /tmp/tpl.tar | grep -i "modules/" | head -40 || true
+          fi
+
+      - name: Diff + scan strings
+        run: |
+          set -euo pipefail
+          mkdir -p gpuout
+          echo "=== sha256 pristine vs template ==="
+          sha256sum /tmp/gpu/pristine/*.so /tmp/gpu/tpl/vulkan.pastel.so /tmp/gpu/tpl/libEGL_angle.so /tmp/gpu/tpl/libGLESv2_angle.so 2>/dev/null || true
+          cat > /tmp/scan.mjs <<'EOF'
+          import fs from 'node:fs';
+          const needles = ['SwiftShader Device', 'SwiftShader driver', 'Swiftshader Pastel', 'SwiftShader', 'swiftshader', 'Google SwiftShader', 'LLVM 10.0.0', 'LLVM 10', 'LLVM', '0x0000C0DE', 'C0DE', 'Google Inc.', 'Google', 'ANGLE (', 'ANGLE', 'git hash', '35552d8fca88', '2.1.1', 'Vulkan 1.', 'Vulkan %'];
+          const esc = (b) => Array.from(b).map((c) => (c >= 0x20 && c < 0x7f && c !== 0x5c) ? String.fromCharCode(c) : (c === 0 ? '\\0' : (c === 10 ? '\\n' : (c === 0x5c ? '\\\\' : '.')))).join('');
+          for (const f of process.argv.slice(2)) {
+            let data;
+            try { data = fs.readFileSync(f); } catch (e) { console.log('--', f, 'MISSING'); continue; }
+            console.log('\n######## ' + f + ' size=' + data.length);
+            for (const n of needles) {
+              const nb = Buffer.from(n, 'latin1');
+              let idx = 0; let count = 0;
+              while (true) {
+                const p = data.indexOf(nb, idx);
+                if (p < 0) break;
+                count++;
+                if (count <= 12) {
+                  // printable C-string around the hit: find string start (prev NUL) and end (next NUL)
+                  let s = p; let guard = 0;
+                  while (s > 0 && data[s - 1] !== 0 && guard < 400) { s--; guard++; }
+                  let e = p + nb.length; guard = 0;
+                  while (e < data.length && data[e] !== 0 && guard < 400) { e++; guard++; }
+                  const pre = Math.max(0, s - 24);
+                  console.log(`  [${n}] off=0x${p.toString(16)} cstr=0x${s.toString(16)} ctx="${esc(data.subarray(pre, Math.min(data.length, e + 40)))}"`);
+                }
+                idx = p + 1;
+              }
+              if (count > 0) console.log(`  [${n}] total=${count}`);
+            }
+          }
+          EOF
+          sed -i 's/^          //' /tmp/scan.mjs
+          node /tmp/scan.mjs /tmp/gpu/pristine/vulkan.pastel.so /tmp/gpu/tpl/vulkan.pastel.so /tmp/gpu/pristine/libGLESv2_angle.so /tmp/gpu/tpl/libGLESv2_angle.so /tmp/gpu/pristine/libEGL_angle.so /tmp/gpu/tpl/libEGL_angle.so > gpuout/scan.txt 2>&1 || true
+          head -300 gpuout/scan.txt || true
+          echo "=== CTX around ANGLE ( in template libGLESv2_angle ==="
+          strings -t x /tmp/gpu/tpl/libGLESv2_angle.so | grep -E "ANGLE|Google|Vulkan|git hash|OpenGL ES" | head -40 || true
+          echo "=== CTX strings in template vulkan.pastel (LLVM/SwiftShader/Device/5.0.0) ==="
+          strings -t x /tmp/gpu/tpl/vulkan.pastel.so | grep -E "SwiftShader|LLVM 10|Swiftshader|0x0000C0DE|5\.0\.0|Mali|Google" | head -40 || true
+          echo "=== pristine vulkan.pastel strings ==="
+          strings -t x /tmp/gpu/pristine/vulkan.pastel.so | grep -E "SwiftShader|LLVM 10|Swiftshader|0x0000C0DE" | head -40 || true
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-strings-static
+          path: gpuout/
+          retention-days: 30
+
+      - name: Upload libs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-strings-libs
+          path: |
+            /tmp/gpu/pristine/vulkan.pastel.so
+            /tmp/gpu/pristine/libEGL_angle.so
+            /tmp/gpu/pristine/libGLESv2_angle.so
+            /tmp/gpu/tpl/**
+          retention-days: 30
