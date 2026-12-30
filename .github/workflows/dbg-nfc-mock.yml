@@ -251,6 +251,7 @@ jobs:
           S "logcat -d -s nfc-mock | tail -20"
           echo "--- VINTF / servicemanager / avc lines ---"
           S "logcat -d | grep -iE 'VINTF declaration|Could not find android.hardware.nfc|Found android.hardware.nfc|android.hardware.nfc.INfc|avc.*nfc|zelodroid-nfc' | tail -20"
+          S "setprop log.tag.libnfc_nci VERBOSE; getprop log.tag.libnfc_nci"
           echo "--- enable NFC: pm enable + root svc nfc enable (the Settings toggle path) + boot receiver ---"
           D 'pm enable com.android.nfc 2>&1 | tail -1; svc nfc enable 2>&1 | tail -2; am broadcast -a android.intent.action.BOOT_COMPLETED -f 32 -n com.android.nfc/.NfcBootCompletedReceiver 2>&1 | tail -2'
           for i in $(seq 1 30); do
@@ -270,7 +271,7 @@ jobs:
           echo "--- logcat nfc / NfcAdaptation / NfcService ---"
           S "logcat -d | grep -iE 'nfc-mock|NfcAdaptation|NativeNfcManager|NfcService|nfc_ncif|libnfc|NCI_Version|nfc.initialized' | tail -150"
           echo "--- libnfc broad log ---"
-          S "logcat -d | grep -iE 'libnfc_nci|nfc_ncif|nfc_main|nfa_|nci_|nfc_task' | tail -80"
+          S "logcat -d | grep -iE 'libnfc_nci|nfc_ncif|nfc_main|nfa_|nci_|nfc_task|NCI rx|sendEvent' | tail -150"
           echo "--- crash / fatal ---"
           S "logcat -d -b crash | tail -25"
           S "logcat -d | grep -iE 'Failed to retrieve the NFC AIDL|Cannot do a user transaction|Fatal signal|SIGABRT|com.android.nfc.*(died|crash)' | tail -15"
