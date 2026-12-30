@@ -243,6 +243,11 @@ jobs:
           S "cmd wifi status 2>&1 | head -4"
           S "cmd wifi list-scan-results 2>&1 | head -4"
           S "service list | grep -iE 'android.hardware.wifi.IWifi|wifinl80211|supplicant.ISupplicant' | head -5"
+          echo "--- root svc wifi enable ---"
+          D 'svc wifi enable 2>&1 | tail -1; sleep 4; settings get global wifi_on; dumpsys wifi 2>&1 | grep -m1 "Current wifi mode"'
+          echo "--- shell svc wifi enable ---"
+          S "svc wifi enable 2>&1 | tail -1; sleep 4; settings get global wifi_on; dumpsys wifi 2>&1 | grep -m1 'Current wifi mode'"
+          S "logcat -d | grep -iE 'WifiService|WifiController|WifiShell|CMD_WIFI|enforceChange|SecurityException|Permission' | tail -16"
           D "cat /data/adb/zelodroid/wifi-start.log 2>/dev/null | tail -6"
           echo "=== V21 WIFI DONE ==="
           echo "=== V18 RADIO DONE ==="
