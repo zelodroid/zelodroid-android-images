@@ -159,7 +159,9 @@ constexpr uint8_t kHciStatusOk = 0x00;
 //   [0]      status = 0x00
 //   [1..4]   NCI features (LE) = NCI_FEAT_HCI_NETWORK (0x08): HCI network + SCBR off
 //   [5]      max connections = 4
-//   [6..7]   max CE (listen-mode routing) table size (LE) = 32
+//   [6..7]   max CE (listen-mode routing) table size (LE) = 255 (must be
+//            > NFA_EE_MAX_PROTO_TECH_EXT_ROUTE_LEN=60: nfa_ee_api_register
+//            computes max_aid_cfg_len = size-60, and 32 made it -28 -> memset crash)
 //   [8]      max control packet payload length = 0xFF
 //   [9..10]  HCI buffer size 0xFF / credits 4 (must be nonzero: NFC_SetStaticHciCback
 //            fires NFC_CONN_CREATE_CEVT only when both are set)
@@ -171,7 +173,7 @@ const uint8_t kCoreInitRsp[] = {
     0x00,
     0x08, 0x00, 0x00, 0x00,
     0x04,
-    0x20, 0x00,
+    0xFF, 0x00,
     0xFF,
     0xFF, 0x04,
     0xFF, 0x00,
