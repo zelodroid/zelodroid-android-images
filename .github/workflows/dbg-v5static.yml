@@ -1,0 +1,68 @@
+name: Golden image static check - framework-res across v4 / v5good / v5bad
+
+# No boot: docker create + docker cp the same files out of the three images and
+# compare md5 / zip entry method (resources.arsc must be Stored + 4-byte
+# aligned for targetSdk >= 30).
+# workflow_dispatch only; no inputs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Prep
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq unzip >/dev/null
+          for ref in \
+            "v4:ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de" \
+            "v5good:ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f" \
+            "v5bad:ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321"; do
+            name="${ref%%:*}"; img="${ref#*:}"
+            echo "=== pull $name ==="
+            docker pull --quiet "$img"
+          done
+
+      - name: Compare files
+        run: |
+          set +e
+          for ref in \
+            "v4:ghcr.io/zelodroid/zelodroid-android-images@sha256:bad54fd0500f6cbc160123f6c5c9523bc700816f8216cd74cf12f440cf7638de" \
+            "v5good:ghcr.io/zelodroid/zelodroid-android-images@sha256:9ba6960f6553aa53f0640c6eb7072135f7e9cb29a0c60d78a248ed9501d6c13f" \
+            "v5bad:ghcr.io/zelodroid/zelodroid-android-images@sha256:ecb96fd9a449a7be12cadeee2506dda26a5738c9514e91da7adc92b16523d321"; do
+            name="${ref%%:*}"; img="${ref#*:}"
+            docker rm -f "c_$name" >/dev/null 2>&1 || true
+            docker create --name "c_$name" "$img" >/dev/null
+            echo "=== $name ==="
+            docker cp "c_$name:/system/framework/framework-res.apk" "/tmp/fr-$name.apk" 2>&1
+            md5sum "/tmp/fr-$name.apk" 2>&1
+            ls -la "/tmp/fr-$name.apk" 2>&1
+            unzip -lv "/tmp/fr-$name.apk" resources.arsc 2>&1 | head -6
+            unzip -lv "/tmp/fr-$name.apk" res/xml/config_webview_packages.xml 2>&1 | head -6
+            docker cp "c_$name:/system/product/overlay/GmsOverlay.apk" "/tmp/gms-$name.apk" 2>&1
+            md5sum "/tmp/gms-$name.apk" 2>&1
+            unzip -lv "/tmp/gms-$name.apk" 2>&1 | grep -E "resources.arsc|Archive|Length" | head -4
+            docker rm -f "c_$name" >/dev/null 2>&1 || true
+          done
+          echo "=== align check raw (python) ==="
+          python3 - <<'PY'
+          import zipfile, hashlib
+          for n in ['v4','v5good','v5bad']:
+              p=f'/tmp/fr-{n}.apk'
+              try:
+                  z=zipfile.ZipFile(p)
+                  i=z.getinfo('resources.arsc')
+                  # compute data offset
+                  off=i.header_offset+30+len(i.filename)+len(i.extra)
+                  print(n,'method',i.compress_type,'offset',off,'off%4',off%4,'csize',i.compress_size,'usize',i.file_size)
+              except Exception as e:
+                  print(n,'ERR',e)
+          PY
+          echo "=== STATIC CHECK DONE ==="
