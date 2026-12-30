@@ -168,7 +168,7 @@ jobs:
           PORT=$(docker port g1 5555/tcp 2>&1 || true)
           echo "gateway port=$PORT"
           ok=0
-          for i in $(seq 1 30); do
+          for i in $(seq 1 90); do
             timeout 5 adb connect "$PORT" >/dev/null 2>&1 || true
             a=$(timeout 5 adb -s "$PORT" shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
             echo "t=$(( i * 5 ))s adb=[$a]"
