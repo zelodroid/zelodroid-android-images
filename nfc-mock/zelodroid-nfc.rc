@@ -1,0 +1,21 @@
+# P5 lab overlay (nfc-mock): init service for the AIDL NFC HAL mock.
+# Magisk mounts this module file at /system/etc/init/zelodroid-nfc.rc and the
+# binary at /vendor/bin/hw/android.hardware.nfc-service.mock; init parses
+# /system/etc/init/*.rc and starts "class hal" services in "on boot"
+# (system/core/rootdir/init.rc), i.e. before sys.boot_completed and before
+# the identity stage's service.sh enables com.android.nfc and pokes
+# NfcBootCompletedReceiver. That order matters: libnfc-nci's
+# NfcAdaptation::InitializeHalDeviceContext() LOG_FATAL_IF-aborts the
+# com.android.nfc process when android.hardware.nfc.INfc/default is not
+# registered yet.
+#
+# seclabel: a Magisk overlay file has no vendor hal_*_exec label, so the
+# service is pinned to the Magisk domain the stage scripts already run in.
+# If init refuses the label (or the rc is not parsed), the lab workflow starts
+# the same binary from a root shell after boot as a fallback.
+service zelodroid-nfc-hal /vendor/bin/hw/android.hardware.nfc-service.mock
+    class hal
+    user root
+    group root system
+    seclabel u:r:magisk:s0
+    stdio_to_kmsg
