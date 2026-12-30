@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P3 lab overlay (wifi-mock, supplicant mode): device VINTF manifest
+     fragment for the staged AIDL Wi-Fi supplicant HAL mock
+     (android.hardware.wifi.supplicant.ISupplicant/default). Magisk mounts this
+     at /vendor/etc/vintf/manifest/zelodroid-supplicant.xml (module path
+     system/vendor/etc/vintf/manifest/zelodroid-supplicant.xml).
+     ServiceManager.isDeclared("android.hardware.wifi.supplicant.ISupplicant/default")
+     becomes true from this declaration alone (SupplicantStaIfaceHalAidlImpl
+     .initialize() -> serviceDeclared()); without it startSupplicant() logs
+     "Failed to connect to supplicant" and WifiController goes to
+     CMD_STA_START_FAILURE. servicemanager accepts the VINTF-stable
+     registration of the mock only with this declaration present, and
+     libvintf must be able to READ it: keep it 0644 and its directories 0755. -->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.wifi.supplicant</name>
+        <fqname>ISupplicant/default</fqname>
+    </hal>
+</manifest>
