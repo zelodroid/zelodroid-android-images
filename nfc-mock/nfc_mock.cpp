@@ -136,28 +136,44 @@ enum : int32_t {
 // android.hardware.nfc.NfcStatus (int-backed)
 enum : int32_t { kNfcStatusOk = 0, kNfcStatusFailed = 1 };
 
+constexpr uint8_t kNciMtData = 0x00;
 constexpr uint8_t kNciMtCommand = 0x20;
 constexpr uint8_t kNciMtResponse = 0x40;
 constexpr uint8_t kNciMtNotification = 0x60;
 
+// HCP (HCI) admin-gate dialogue on the static HCI connection (cid 1). Android
+// 14 libnfc-nci only finishes NFA enable once the HCI subsystem completes its
+// admin-gate startup (open pipe, session id, whitelist, host list).
+constexpr uint8_t kNfaHciCommandType = 0x00;
+constexpr uint8_t kNfaHciResponseType = 0x02;
+constexpr uint8_t kHciAdminPipe = 0x01;
+constexpr uint8_t kHciAnySetParameter = 0x01;
+constexpr uint8_t kHciAnyGetParameter = 0x02;
+constexpr uint8_t kHciAnyOpenPipe = 0x03;
+constexpr uint8_t kHciAdminClearAllPipe = 0x14;
+constexpr uint8_t kHciSessionIdentityIndex = 0x01;
+constexpr uint8_t kHciHostListIndex = 0x04;
+constexpr uint8_t kHciStatusOk = 0x00;
+
 // NCI 2.0 CORE_INIT_RSP payload as parsed by nfc_enabled() in nfc_main.cc:
 //   [0]      status = 0x00
-//   [1..4]   NCI features (LE) = 0 (no HCI network, no SCBR)
+//   [1..4]   NCI features (LE) = NCI_FEAT_HCI_NETWORK (0x08): HCI network + SCBR off
 //   [5]      max connections = 4
 //   [6..7]   max CE (listen-mode routing) table size (LE) = 32
 //   [8]      max control packet payload length = 0xFF
-//   [9..10]  HCI buffer size / credits (skipped, HCI feature is off)
+//   [9..10]  HCI buffer size 0xFF / credits 4 (must be nonzero: NFC_SetStaticHciCback
+//            fires NFC_CONN_CREATE_CEVT only when both are set)
 //   [11..12] max NFC-V packet size (LE) = 255
 //   [13]     number of supported RF interfaces = 3
 //   [14..]   {type, num extensions, extensions[]} per interface:
 //            0x01 FRAME, 0x02 ISO_DEP, 0x03 NFC_DEP
 const uint8_t kCoreInitRsp[] = {
     0x00,
-    0x00, 0x00, 0x00, 0x00,
+    0x08, 0x00, 0x00, 0x00,
     0x04,
     0x20, 0x00,
     0xFF,
-    0x00, 0x00,
+    0xFF, 0x04,
     0xFF, 0x00,
     0x03,
     0x01, 0x00,
@@ -273,11 +289,65 @@ void sendRspStatus(uint8_t gid, uint8_t oid, uint8_t status) {
 
 // Answers one NCI command received through INfc::write(). Only the NCI
 // handshake libnfc-nci needs to bring NFC ON is modelled; see the header.
+void sendHciResponse(uint8_t cid, uint8_t pipe, uint8_t return_code, const uint8_t* data,
+                     size_t len) {
+    std::vector<uint8_t> frame;
+    frame.reserve(2 + len);
+    frame.push_back(static_cast<uint8_t>(0x80 | (pipe & 0x7F)));  // no fragmentation
+    frame.push_back(static_cast<uint8_t>((kNfaHciResponseType << 6) | (return_code & 0x3F)));
+    if (len > 0) frame.insert(frame.end(), data, data + len);
+    std::vector<uint8_t> packet;
+    packet.reserve(3 + frame.size());
+    packet.push_back(static_cast<uint8_t>(cid & 0x0F));  // PBF=0, CID
+    packet.push_back(0x00);
+    packet.push_back(static_cast<uint8_t>(frame.size()));
+    packet.insert(packet.end(), frame.begin(), frame.end());
+    sendData(packet);
+}
+
+void handleHciData(const std::vector<uint8_t>& packet) {
+    if (packet.size() < 5) return;
+    const uint8_t cid = packet[0] & 0x0F;
+    const uint8_t pipe = packet[3] & 0x7F;
+    const uint8_t type = (packet[4] >> 6) & 0x03;
+    const uint8_t inst = packet[4] & 0x3F;
+    const uint8_t* payload = packet.data() + 5;
+    const size_t payload_len = packet.size() - 5;
+    LOGI("HCI rx cid=%u pipe=0x%02x type=%u inst=0x%02x len=%zu", static_cast<unsigned>(cid),
+         static_cast<unsigned>(pipe), static_cast<unsigned>(type), static_cast<unsigned>(inst),
+         payload_len);
+    if (cid != 0x01 || type != kNfaHciCommandType || pipe != kHciAdminPipe) {
+        sendHciResponse(cid, pipe, kHciStatusOk, nullptr, 0);
+        return;
+    }
+    if (inst == kHciAnyGetParameter && payload_len >= 1) {
+        const uint8_t index = payload[0];
+        if (index == kHciHostListIndex) {
+            // Empty host list: nfa_hci_startup_complete(OK) -> NFA enable done.
+            sendHciResponse(cid, pipe, kHciStatusOk, nullptr, 0);
+        } else if (index == kHciSessionIdentityIndex) {
+            // A session id that cannot match the NV copy makes the stack run
+            // ADM_CLEAR_ALL_PIPE and re-set the session id (admin gate flow).
+            static const uint8_t kSessionId[8] = {0x5A, 0x5A, 0x5A, 0x5A,
+                                                  0x5A, 0x5A, 0x5A, 0x5A};
+            sendHciResponse(cid, pipe, kHciStatusOk, kSessionId, sizeof(kSessionId));
+        } else {
+            sendHciResponse(cid, pipe, kHciStatusOk, nullptr, 0);
+        }
+        return;
+    }
+    sendHciResponse(cid, pipe, kHciStatusOk, nullptr, 0);
+}
+
 void onNciCommand(const std::vector<uint8_t>& cmd) {
     if (cmd.size() < 3) return;
     const uint8_t mt = cmd[0] & 0xE0;
     const uint8_t gid = cmd[0] & 0x0F;
     const uint8_t oid = cmd[1] & 0x3F;
+    if (mt == kNciMtData) {
+        handleHciData(cmd);
+        return;
+    }
     if (mt != kNciMtCommand) return;  // only commands; data/others are ignored
     LOGI("NCI rx gid=%u oid=%u len=%zu", static_cast<unsigned>(gid), static_cast<unsigned>(oid), cmd.size());
 
