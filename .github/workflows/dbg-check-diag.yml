@@ -138,6 +138,11 @@ jobs:
           echo "$APKSHA  /tmp/check.apk" | sha256sum --check -
           adb -s "$PORT" install -r -g /tmp/check.apk 2>&1 | tail -2
           sleep 20
+          echo "=== HMA APP START (app-side ConfigManager pushes config.json to the system_server HMAService) ==="
+          adb -s "$PORT" shell am start -n com.tsng.hidemyapplist/icu.nullptr.hidemyapplist.ui.activity.MainActivity 2>&1 | tr -d '\r' | tail -2 || true
+          sleep 6
+          adb -s "$PORT" shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+          sleep 2
           mkdir -p reports
           run_check() {
             adb -s "$PORT" shell am force-stop com.zelodroid.check >/dev/null 2>&1 || true
@@ -204,6 +209,10 @@ jobs:
           S 'dumpsys package com.tsng.hidemyapplist 2>&1 | grep -iE "versionName|versionCode|codePath|primaryCpuAbi|flags" | head -8'
           echo "=== HMA APP DIR ==="
           D 'ls -la /data/user/0/com.tsng.hidemyapplist/ 2>&1 | head -14; ls -la /data/user/0/com.tsng.hidemyapplist/shared_prefs 2>&1 | head -8; cat /data/user/0/com.tsng.hidemyapplist/shared_prefs/*.xml 2>/dev/null | head -40'
+          echo "=== HMA SYSTEM_SERVER DATA DIR (/data/misc/hide_my_applist_*) ==="
+          D 'ls -la /data/misc/ 2>&1 | grep -i hide_my_applist; for d in /data/misc/hide_my_applist_*; do [ -d "$d" ] || continue; echo "== $d"; ls -la "$d" 2>&1 | head -8; head -c 400 "$d/config.json" 2>&1; echo; done'
+          echo "=== LOGCAT HMA SERVICE ==="
+          S "logcat -d | grep -iE 'HMA-Service|HMA-UserService|HMA-XposedEntry|ConfigManager|ServiceClient|hide_my_applist' | tail -30"
           echo "=== LOGCAT HMA / VECTOR / ZYGISK ==="
           S "logcat -d | grep -iE 'hidemyapplist|LSPosed|Vector|lspd|Zygisk|ProcFilter' | grep -viE 'Nearby|Bluetooth' | tail -50"
           echo "=== CHECK PROCESS MAPS ==="
