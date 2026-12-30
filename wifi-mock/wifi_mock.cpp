@@ -64,6 +64,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -863,7 +864,14 @@ void writeFakeScanResults(AParcel* out) {
     AParcel_writeByteArray(out, kRsnIe, static_cast<int32_t>(sizeof(kRsnIe)));  // infoElement
     AParcel_writeInt32(out, 2437);      // frequency (ch 6)
     AParcel_writeInt32(out, -4200);     // signalMbm (-42 dBm)
-    AParcel_writeInt64(out, 123456789LL);  // tsf
+    // tsf: microseconds on CLOCK_MONOTONIC. WificondScannerImpl.pollLatestScanData
+    // drops results whose timestamp < scan start (startTimeNanos / 1000), so a
+    // fixed value is "Filtering out 1 scan results" (lab run 52750110750).
+    struct timespec now {};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const int64_t tsfUsec =
+            static_cast<int64_t>(now.tv_sec) * 1000000LL + static_cast<int64_t>(now.tv_nsec / 1000);
+    AParcel_writeInt64(out, tsfUsec);  // tsf
     AParcel_writeInt32(out, 0x0431);    // capability (ESS + Privacy + ShortSlot + ShortPreamble)
     AParcel_writeInt32(out, 0);         // associated
     AParcel_writeInt32(out, 0);         // radioChainInfos (TypedList<RadioChainInfo>) count = 0
