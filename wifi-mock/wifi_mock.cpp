@@ -59,16 +59,35 @@
 #include <android/log.h>
 #include <dlfcn.h>
 
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #define LOG_TAG "wifi-mock"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// Lines go to logcat (tag wifi-mock) and to stderr, which main() redirects to
+// /data/adb/zelodroid/wifi-mock.log so the probe can read them from the disk
+// even if the logcat buffer is rotated/cleared (e.g. system_server restart).
+void logLine(int prio, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    __android_log_vprint(prio, LOG_TAG, fmt, ap);
+    va_end(ap);
+    va_list ap2;
+    va_start(ap2, fmt);
+    fprintf(stderr, "[wifi-mock] ");
+    vfprintf(stderr, fmt, ap2);
+    fprintf(stderr, "\n");
+    fflush(stderr);
+    va_end(ap2);
+}
+#define LOGI(...) logLine(ANDROID_LOG_INFO, __VA_ARGS__)
+#define LOGW(...) logLine(ANDROID_LOG_WARN, __VA_ARGS__)
+#define LOGE(...) logLine(ANDROID_LOG_ERROR, __VA_ARGS__)
 
 namespace {
 
@@ -322,18 +341,33 @@ void notifyChipIface(transaction_code_t code, int32_t type, const char* name) {
 
 // ChipMode[] getAvailableModes(): one mode, id 0, one concurrency combination
 // with a single limit { types = [STA], maxIfaces = 1 }.
-// Wire layout of structured parcelables: int32 total size (incl. itself),
-// then fields in AIDL order; arrays = int32 count + elements.
+// Java read side (AIDL compiler android14-release, aidl_to_java.cpp):
+//   array return  -> _reply.createTypedArray(CREATOR): int32 N, then per
+//                    element readTypedObject: int32 present(1), then
+//                    createFromParcel -> readFromParcel
+//   readFromParcel: int32 total size (incl. itself), fields, checks
+//                    startPos + total == endPos ("Overflow in the size of
+//                    parcelable"). A parcelable FIELD in a parcelable is also
+//                    read via readTypedObject (present int!) and a parcelable
+//                    array field via readTypedArray (count, present, ...).
+//   -- lab run 52745770993: missing the per-element present int crashed
+//      system_server (BadParcelableException in ChipMode.readFromParcel).
+// sizes: limit  total = 4 + (4+4*1 types) + 4 maxIfaces               = 16
+//        combo  total = 4 + 4 count + (4 present + 16 limit)          = 28
+//        mode   total = 4 + 4 id + 4 count + (4 present + 28 combo)   = 44
 void writeAvailableModes(AParcel* out) {
-    constexpr int32_t kLimitSize = 16;      // 4 + (4 + 4*1 types) + 4 maxIfaces
-    constexpr int32_t kComboSize = 24;      // 4 + (4 count + 16 limit)
-    constexpr int32_t kModeSize = 36;       // 4 + 4 id + (4 count + 24 combo)
+    constexpr int32_t kLimitSize = 16;
+    constexpr int32_t kComboSize = 28;
+    constexpr int32_t kModeSize = 44;
     AParcel_writeInt32(out, 1);             // ChipMode[] count
+    AParcel_writeInt32(out, 1);             // ChipMode present
     AParcel_writeInt32(out, kModeSize);     // ChipMode total size
     AParcel_writeInt32(out, 0);             // id
     AParcel_writeInt32(out, 1);             // availableCombinations count
+    AParcel_writeInt32(out, 1);             // ChipConcurrencyCombination present
     AParcel_writeInt32(out, kComboSize);    // ChipConcurrencyCombination size
     AParcel_writeInt32(out, 1);             // limits count
+    AParcel_writeInt32(out, 1);             // ChipConcurrencyCombinationLimit present
     AParcel_writeInt32(out, kLimitSize);    // ChipConcurrencyCombinationLimit size
     AParcel_writeInt32(out, 1);             // types count
     AParcel_writeInt32(out, 0);             // IfaceConcurrencyType.STA
@@ -562,6 +596,7 @@ binder_status_t chipOnTransact(AIBinder* /*binder*/, transaction_code_t code, co
             //   int maxMloStrLinkCount; int maxConcurrentTdlsSessionCount; }
             LOGI("IWifiChip.getWifiChipCapabilities() -> {0,0,0}");
             replyOk(out);
+            AParcel_writeInt32(out, 1);   // present (readTypedObject)
             AParcel_writeInt32(out, 16);  // total size: 4 + 3*4
             AParcel_writeInt32(out, 0);
             AParcel_writeInt32(out, 0);
@@ -719,6 +754,10 @@ binder_status_t unexpectedCbTransact(AIBinder* /*binder*/, transaction_code_t co
 }  // namespace
 
 int main() {
+    // Keep a disk copy of every log line (probe reads it from /data).
+    if (freopen("/data/adb/zelodroid/wifi-mock.log", "a", stderr) == nullptr) {
+        // fall back to the inherited stderr
+    }
     LOGI("wifi-mock starting (AIDL %s)", kServiceName);
 
     gWifiCbClass = AIBinder_Class_define(kIWifiCbDescriptor, onCreate, onDestroy,
