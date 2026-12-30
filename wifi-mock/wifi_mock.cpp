@@ -621,7 +621,7 @@ binder_status_t chipOnTransact(AIBinder* /*binder*/, transaction_code_t code, co
 
 // --- IWifiStaIface -----------------------------------------------------------
 
-binder_status_t staOnTransact(AIBinder* /*binder*/, transaction_code_t code, const AParcel* /*in*/,
+binder_status_t staOnTransact(AIBinder* /*binder*/, transaction_code_t code, const AParcel* in,
                               AParcel* out) {
     switch (code) {
         case kTxStaGetName: {
