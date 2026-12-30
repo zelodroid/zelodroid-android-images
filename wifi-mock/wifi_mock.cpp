@@ -1178,6 +1178,517 @@ binder_status_t scannerOnTransact(AIBinder* /*binder*/, transaction_code_t code,
     }
 }
 
+// ---------------------------------------------------------------------------
+// supplicant mock mode (argv[1] == "supplicant"): registers the VINTF-stable
+// AIDL service "android.hardware.wifi.supplicant.ISupplicant/default", which
+// the framework's SupplicantStaIfaceHalAidlImpl.initialize() checks via
+// ServiceManager.isDeclared("android.hardware.wifi.supplicant.ISupplicant/default")
+// (needs the VINTF fragment zelodroid-supplicant.xml:
+//   <hal format="aidl"><name>android.hardware.wifi.supplicant</name>
+//   <fqname>ISupplicant/default</fqname></hal>).
+// Flow (android14-release packages/modules/Wifi):
+//   startDaemon(): waitForDeclaredService -> getInterfaceVersion() -> returns 1
+//     (v1 keeps the framework away from v2+ only calls) -> linkToDeath ->
+//     setDebugParams(level, showTimestamp, showKeys)  [ISupplicant #12]
+//   setupIface("wlan0"): addStaInterface("wlan0") [#2] -> ISupplicantStaIface,
+//     registerCallback(ISupplicantStaIfaceCallback) [#29]; then the framework
+//     calls getKeyMgmtCapabilities/getWpaDriverCapabilities/getMacAddress/
+//     listNetworks, setPowerSave/setExternalSim/setSuspendModeEnabled/
+//     setBtCoexistence*/enableAutoReconnect/setQosPolicyFeatureEnabled,
+//     rx filter add/remove/start/stop and ISupplicant.setConcurrencyPriority.
+//   After registerCallback the mock fires ISupplicantStaIfaceCallback
+//     .onStateChanged(DISCONNECTED, ...) (code 24; the state enum is
+//     int-backed, DISCONNECTED = 0) so WifiMonitor sees a supplicant state.
+// AIDL: hardware/interfaces/wifi/supplicant/aidl @ android14-release
+//   (method ids = 1 + declaration index; copies in aidl-ref/supplicant-*.aidl).
+//   ISupplicant: 14 methods, ISupplicantStaIface: 64 methods.
+// ---------------------------------------------------------------------------
+
+constexpr const char* kISupplicantDescriptor = "android.hardware.wifi.supplicant.ISupplicant";
+constexpr const char* kSuppStaDescriptor = "android.hardware.wifi.supplicant.ISupplicantStaIface";
+constexpr const char* kSuppStaCbDescriptor =
+        "android.hardware.wifi.supplicant.ISupplicantStaIfaceCallback";
+constexpr const char* kSuppCbDescriptor = "android.hardware.wifi.supplicant.ISupplicantCallback";
+constexpr const char* kNonStdCertCbDescriptor =
+        "android.hardware.wifi.supplicant.INonStandardCertCallback";
+constexpr const char* kSupplicantServiceName =
+        "android.hardware.wifi.supplicant.ISupplicant/default";
+
+enum : transaction_code_t {
+    // ISupplicant
+    kTxSupAddP2pInterface = 1,          // ISupplicantP2pIface addP2pInterface(String)
+    kTxSupAddStaInterface = 2,          // ISupplicantStaIface addStaInterface(String)
+    kTxSupGetDebugLevel = 3,            // int getDebugLevel()
+    kTxSupGetP2pInterface = 4,          // ISupplicantP2pIface getP2pInterface(String)
+    kTxSupGetStaInterface = 5,          // ISupplicantStaIface getStaInterface(String)
+    kTxSupIsDebugShowKeysEnabled = 6,   // boolean isDebugShowKeysEnabled()
+    kTxSupIsDebugShowTimestampEnabled = 7,  // boolean isDebugShowTimestampEnabled()
+    kTxSupListInterfaces = 8,           // IfaceInfo[] listInterfaces()
+    kTxSupRegisterCallback = 9,         // void registerCallback(ISupplicantCallback)
+    kTxSupRemoveInterface = 10,         // void removeInterface(IfaceInfo)
+    kTxSupSetConcurrencyPriority = 11,  // void setConcurrencyPriority(IfaceType)
+    kTxSupSetDebugParams = 12,          // void setDebugParams(DebugLevel, boolean, boolean)
+    kTxSupTerminate = 13,               // oneway void terminate()
+    kTxSupRegisterNonStandardCertCallback = 14,  // void registerNonStandardCertCallback(...)
+
+    // ISupplicantStaIface
+    kTxSfAddDppPeerUri = 1,             // int addDppPeerUri(String)
+    kTxSfAddExtRadioWork = 2,           // int addExtRadioWork(String, int, int)
+    kTxSfAddNetwork = 3,                // ISupplicantStaNetwork addNetwork()
+    kTxSfAddRxFilter = 4,               // void addRxFilter(RxFilterType)
+    kTxSfCancelWps = 5,                 // void cancelWps()
+    kTxSfDisconnect = 6,                // void disconnect()
+    kTxSfEnableAutoReconnect = 7,       // void enableAutoReconnect(boolean)
+    kTxSfFilsHlpAddRequest = 8,         // void filsHlpAddRequest(byte[], byte[])
+    kTxSfFilsHlpFlushRequest = 9,       // void filsHlpFlushRequest()
+    kTxSfGenerateDppBootstrapInfoForResponder = 10,
+    kTxSfGenerateSelfDppConfiguration = 11,  // void (String, byte[])
+    kTxSfGetConnectionCapabilities = 12,     // ConnectionCapabilities
+    kTxSfGetConnectionMloLinksInfo = 13,     // MloLinksInfo
+    kTxSfGetKeyMgmtCapabilities = 14,   // int getKeyMgmtCapabilities()
+    kTxSfGetMacAddress = 15,            // byte[] getMacAddress()
+    kTxSfGetName = 16,                  // String getName()
+    kTxSfGetNetwork = 17,               // ISupplicantStaNetwork getNetwork(int)
+    kTxSfGetType = 18,                  // IfaceType getType()
+    kTxSfGetWpaDriverCapabilities = 19, // int getWpaDriverCapabilities()
+    kTxSfInitiateAnqpQuery = 20,        // void (byte[], int[], String[], String[])
+    kTxSfInitiateHs20IconQuery = 21,    // void (byte[], String)
+    kTxSfInitiateTdlsDiscover = 22,     // void (byte[])
+    kTxSfInitiateTdlsSetup = 23,        // void (byte[])
+    kTxSfInitiateTdlsTeardown = 24,     // void (byte[])
+    kTxSfInitiateVenueUrlAnqpQuery = 25,  // void (byte[])
+    kTxSfListNetworks = 26,             // int[] listNetworks()
+    kTxSfReassociate = 27,              // void reassociate()
+    kTxSfReconnect = 28,                // void reconnect()
+    kTxSfRegisterCallback = 29,         // void registerCallback(ISupplicantStaIfaceCallback)
+    kTxSfSetQosPolicyFeatureEnabled = 30,  // void (boolean)
+    kTxSfSendQosPolicyResponse = 31,    // void (int, boolean, QosPolicyData[])
+    kTxSfRemoveAllQosPolicies = 32,     // void removeAllQosPolicies()
+    kTxSfRemoveDppUri = 33,             // void removeDppUri(int)
+    kTxSfRemoveExtRadioWork = 34,       // void removeExtRadioWork(int)
+    kTxSfRemoveNetwork = 35,            // void removeNetwork(int)
+    kTxSfRemoveRxFilter = 36,           // void removeRxFilter(RxFilterType)
+    kTxSfSetBtCoexistenceMode = 37,     // void setBtCoexistenceMode(BtCoexistenceMode)
+    kTxSfSetBluetoothCoexistenceScanModeEnabled = 38,  // void (boolean)
+    kTxSfSetCountryCode = 39,           // void setCountryCode(byte[])
+    kTxSfSetExternalSim = 40,           // void setExternalSim(boolean)
+    kTxSfSetMboCellularDataStatus = 41, // void setMboCellularDataStatus(boolean)
+    kTxSfSetPowerSave = 42,             // void setPowerSave(boolean)
+    kTxSfSetSuspendModeEnabled = 43,    // void setSuspendModeEnabled(boolean)
+    kTxSfSetWpsConfigMethods = 44,      // void setWpsConfigMethods(WpsConfigMethods)
+    kTxSfSetWpsDeviceName = 45,         // void setWpsDeviceName(String)
+    kTxSfSetWpsDeviceType = 46,         // void setWpsDeviceType(byte[])
+    kTxSfSetWpsManufacturer = 47,       // void setWpsManufacturer(String)
+    kTxSfSetWpsModelName = 48,          // void setWpsModelName(String)
+    kTxSfSetWpsModelNumber = 49,        // void setWpsModelNumber(String)
+    kTxSfSetWpsSerialNumber = 50,       // void setWpsSerialNumber(String)
+    kTxSfStartDppConfiguratorInitiator = 51,  // byte[] (...)
+    kTxSfStartDppEnrolleeInitiator = 52,      // void (int, int)
+    kTxSfStartDppEnrolleeResponder = 53,      // void (int)
+    kTxSfStartRxFilter = 54,            // void startRxFilter()
+    kTxSfStartWpsPbc = 55,              // void startWpsPbc(byte[])
+    kTxSfStartWpsPinDisplay = 56,       // String startWpsPinDisplay(byte[])
+    kTxSfStartWpsPinKeypad = 57,        // void startWpsPinKeypad(String)
+    kTxSfStartWpsRegistrar = 58,        // void startWpsRegistrar(byte[], String)
+    kTxSfStopDppInitiator = 59,         // void stopDppInitiator()
+    kTxSfStopDppResponder = 60,         // void stopDppResponder(int)
+    kTxSfStopRxFilter = 61,             // void stopRxFilter()
+    kTxSfGetSignalPollResults = 62,     // SignalPollResult[] getSignalPollResults()
+    kTxSfAddQosPolicyRequestForScs = 63,   // QosPolicyScsRequestStatus[] (...)
+    kTxSfRemoveQosPolicyForScs = 64,    // QosPolicyScsRequestStatus[] (byte[])
+
+    // ISupplicantStaIfaceCallback (oneway, called by the mock; v1 method)
+    kTxSfCbOnStateChanged = 24,         // void onStateChanged(StaIfaceCallbackState,
+                                        //      byte[] bssid, int id, byte[] ssid, boolean)
+};
+
+struct SupplicantState {
+    std::mutex lock;
+    AIBinder* suppCb = nullptr;     // ISupplicantCallback
+    AIBinder* staCb = nullptr;      // ISupplicantStaIfaceCallback
+    AIBinder* certCb = nullptr;     // INonStandardCertCallback
+    AIBinder* supplicant = nullptr; // ISupplicant binder (owned)
+    AIBinder* sta = nullptr;        // ISupplicantStaIface binder (owned)
+};
+
+SupplicantState sp;
+AIBinder_Class* gSuppCbClass = nullptr;
+AIBinder_Class* gSuppStaCbClass = nullptr;
+AIBinder_Class* gSuppCertCbClass = nullptr;
+
+// Defined after the wificond mode below (shared by all callback classes).
+void* onCreate(void* args);
+void onDestroy(void* /*userdata*/);
+binder_status_t unexpectedCbTransact(AIBinder* /*binder*/, transaction_code_t code,
+                                     const AParcel* /*in*/, AParcel* /*out*/);
+
+// Fire ISupplicantStaIfaceCallback.onStateChanged(state, bssid, id=-1, ssid=[], false)
+// (oneway). Default arg = 0 = StaIfaceCallbackState.DISCONNECTED (int-backed).
+void fireSupplicantState(int32_t state, const char* stateName) {
+    AIBinder* cb = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(sp.lock);
+        cb = sp.staCb;
+        if (cb != nullptr) AIBinder_incStrong(cb);
+    }
+    if (cb == nullptr) { LOGI("supplicant: no ISupplicantStaIfaceCallback registered"); return; }
+    AParcel* in = nullptr;
+    if (AIBinder_prepareTransaction(cb, &in) == STATUS_OK) {
+        static const int8_t kBssid[6] = {0, 0, 0, 0, 0, 0};
+        AParcel_writeInt32(in, state);              // StaIfaceCallbackState (int)
+        AParcel_writeByteArray(in, kBssid, 6);      // bssid (zeroed: not network specific)
+        AParcel_writeInt32(in, -1);                 // network id (invalid)
+        AParcel_writeByteArray(in, kBssid, 0);      // ssid = empty
+        AParcel_writeBool(in, false);               // filsHlpSent
+        AParcel* out = nullptr;
+        LOGI("-> ISupplicantStaIfaceCallback.onStateChanged(%s)", stateName);
+        binder_status_t ret = AIBinder_transact(cb, kTxSfCbOnStateChanged, &in, &out,
+                                                1 /* ONEWAY */);
+        if (out != nullptr) AParcel_delete(out);
+        if (ret != STATUS_OK) LOGW("onStateChanged transact failed: %d", ret);
+    }
+    AIBinder_decStrong(cb);
+}
+
+binder_status_t supplicantOnTransact(AIBinder* /*binder*/, transaction_code_t code,
+                                     const AParcel* in, AParcel* out) {
+    switch (code) {
+        case kTxSupAddP2pInterface:
+            LOGI("ISupplicant.addP2pInterface() -> null");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, nullptr);
+            return STATUS_OK;
+        case kTxSupAddStaInterface:
+            LOGI("ISupplicant.addStaInterface(wlan0) -> ISupplicantStaIface");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, sp.sta);
+            return STATUS_OK;
+        case kTxSupGetDebugLevel:
+            LOGI("ISupplicant.getDebugLevel() -> INFO(3)");
+            replyOk(out);
+            AParcel_writeInt32(out, 3);
+            return STATUS_OK;
+        case kTxSupGetP2pInterface:
+            LOGI("ISupplicant.getP2pInterface() -> null");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, nullptr);
+            return STATUS_OK;
+        case kTxSupGetStaInterface:
+            LOGI("ISupplicant.getStaInterface(wlan0) -> ISupplicantStaIface");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, sp.sta);
+            return STATUS_OK;
+        case kTxSupIsDebugShowKeysEnabled:
+        case kTxSupIsDebugShowTimestampEnabled:
+            replyOk(out);
+            AParcel_writeBool(out, false);
+            return STATUS_OK;
+        case kTxSupListInterfaces: {
+            // IfaceInfo[]: count 1, present 1, size 24, type STA(0), "wlan0"
+            LOGI("ISupplicant.listInterfaces() -> [STA wlan0]");
+            replyOk(out);
+            AParcel_writeInt32(out, 1);
+            AParcel_writeInt32(out, 1);
+            AParcel_writeInt32(out, 24);
+            AParcel_writeInt32(out, 0);
+            AParcel_writeString(out, "wlan0", 5);
+            return STATUS_OK;
+        }
+        case kTxSupRegisterCallback: {
+            AIBinder* cb = nullptr;
+            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb != nullptr) {
+                storeCb(sp.suppCb, cb, gSuppCbClass, "ISupplicant.registerCallback");
+            }
+            LOGI("ISupplicant.registerCallback()");
+            return replyOk(out);
+        }
+        case kTxSupRemoveInterface:
+            LOGI("ISupplicant.removeInterface()");
+            return replyOk(out);
+        case kTxSupSetConcurrencyPriority:
+            LOGI("ISupplicant.setConcurrencyPriority(STA)");
+            return replyOk(out);
+        case kTxSupSetDebugParams:
+            LOGI("ISupplicant.setDebugParams()");
+            return replyOk(out);
+        case kTxSupTerminate:
+            LOGI("ISupplicant.terminate() (mock stays registered)");
+            return replyOk(out);
+        case kTxSupRegisterNonStandardCertCallback: {
+            AIBinder* cb = nullptr;
+            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb != nullptr) {
+                storeCb(sp.certCb, cb, gSuppCertCbClass, "registerNonStandardCertCallback");
+            }
+            LOGI("ISupplicant.registerNonStandardCertCallback()");
+            return replyOk(out);
+        }
+        case kMetaGetInterfaceVersion:
+            replyOk(out);
+            AParcel_writeInt32(out, 1);  // v1: framework skips v2+ only calls
+            return STATUS_OK;
+        case kMetaGetInterfaceHash: {
+            static const char kHash[] = "0000000000000000000000000000000000000000";
+            replyOk(out);
+            AParcel_writeString(out, kHash, static_cast<int32_t>(std::strlen(kHash)));
+            return STATUS_OK;
+        }
+        default:
+            LOGW("ISupplicant unknown transaction %u", code);
+            return STATUS_UNKNOWN_TRANSACTION;
+    }
+}
+
+binder_status_t suppStaOnTransact(AIBinder* /*binder*/, transaction_code_t code,
+                                  const AParcel* in, AParcel* out) {
+    switch (code) {
+        case kTxSfAddDppPeerUri:
+            LOGI("ISupplicantStaIface.addDppPeerUri() -> -1");
+            replyOk(out);
+            AParcel_writeInt32(out, -1);
+            return STATUS_OK;
+        case kTxSfAddExtRadioWork:
+            LOGI("ISupplicantStaIface.addExtRadioWork() -> -1");
+            replyOk(out);
+            AParcel_writeInt32(out, -1);
+            return STATUS_OK;
+        case kTxSfAddNetwork:
+            LOGI("ISupplicantStaIface.addNetwork() -> null (no network mock)");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, nullptr);
+            return STATUS_OK;
+        case kTxSfGenerateDppBootstrapInfoForResponder:
+            LOGI("ISupplicantStaIface.generateDppBootstrapInfoForResponder() -> null");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);  // typed parcelable: present=0 -> null
+            return STATUS_OK;
+        case kTxSfGetConnectionCapabilities:
+            // ConnectionCapabilities { WifiTechnology technology;
+            //   int channelBandwidth; int maxNumberTxSpatialStreams;
+            //   int maxNumberRxSpatialStreams; LegacyMode legacyMode;
+            //   boolean apTidToLinkMapNegotiationSupported; }
+            // structured parcelable: present(1) + size(28) + 5 ints + bool
+            LOGI("ISupplicantStaIface.getConnectionCapabilities() -> {0,0,2,2,0,false}");
+            replyOk(out);
+            AParcel_writeInt32(out, 1);
+            AParcel_writeInt32(out, 28);
+            AParcel_writeInt32(out, 0);      // technology
+            AParcel_writeInt32(out, 0);      // channelBandwidth
+            AParcel_writeInt32(out, 2);      // maxNumberTxSpatialStreams
+            AParcel_writeInt32(out, 2);      // maxNumberRxSpatialStreams
+            AParcel_writeInt32(out, 0);      // legacyMode
+            AParcel_writeBool(out, false);   // apTidToLinkMapNegotiationSupported
+            return STATUS_OK;
+        case kTxSfGetConnectionMloLinksInfo:
+            LOGI("ISupplicantStaIface.getConnectionMloLinksInfo() -> null");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);  // typed parcelable: present=0 -> null
+            return STATUS_OK;
+        case kTxSfGetKeyMgmtCapabilities: {
+            // WPA_EAP(1<<0) | WPA_PSK(1<<1) | NONE(1<<2) | IEEE8021X(1<<3) |
+            // FT_EAP(1<<5) | FT_PSK(1<<6) | WPA_PSK_SHA256(1<<8) |
+            // SAE(1<<10) | OWE(1<<22)
+            const int32_t kKeyMgmtMask = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) |
+                                         (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 22);
+            LOGI("ISupplicantStaIface.getKeyMgmtCapabilities() -> 0x%x (WPA/WPA2/WPA3-SAE/OWE)",
+                 kKeyMgmtMask);
+            replyOk(out);
+            AParcel_writeInt32(out, kKeyMgmtMask);
+            return STATUS_OK;
+        }
+        case kTxSfGetMacAddress: {
+            static const int8_t kMac[6] = {0x02, 0x1c, (int8_t)0x8a, 0x11, 0x22, 0x33};
+            LOGI("ISupplicantStaIface.getMacAddress() -> 02:1c:8a:11:22:33");
+            replyOk(out);
+            AParcel_writeByteArray(out, kMac, 6);
+            return STATUS_OK;
+        }
+        case kTxSfGetName:
+            LOGI("ISupplicantStaIface.getName() -> wlan0");
+            replyOk(out);
+            AParcel_writeString(out, "wlan0", 5);
+            return STATUS_OK;
+        case kTxSfGetNetwork:
+            LOGI("ISupplicantStaIface.getNetwork() -> null");
+            replyOk(out);
+            AParcel_writeStrongBinder(out, nullptr);
+            return STATUS_OK;
+        case kTxSfGetType:
+            LOGI("ISupplicantStaIface.getType() -> STA(0)");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);
+            return STATUS_OK;
+        case kTxSfGetWpaDriverCapabilities:
+            LOGI("ISupplicantStaIface.getWpaDriverCapabilities() -> 0");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);
+            return STATUS_OK;
+        case kTxSfListNetworks:
+            LOGI("ISupplicantStaIface.listNetworks() -> []");
+            replyOk(out);
+            writeIntArray(out, {});
+            return STATUS_OK;
+        case kTxSfRegisterCallback: {
+            AIBinder* cb = nullptr;
+            if (AParcel_readStrongBinder(in, &cb) == STATUS_OK && cb != nullptr) {
+                storeCb(sp.staCb, cb, gSuppStaCbClass, "ISupplicantStaIface.registerCallback");
+                LOGI("ISupplicantStaIface.registerCallback() (DISCONNECTED in 1500ms)");
+                std::thread([] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                    fireSupplicantState(0, "DISCONNECTED");
+                }).detach();
+            } else {
+                LOGW("ISupplicantStaIface.registerCallback: null callback");
+            }
+            return replyOk(out);
+        }
+        case kTxSfStartDppConfiguratorInitiator: {
+            static const int8_t kEmpty = 0;
+            LOGI("ISupplicantStaIface.startDppConfiguratorInitiator() -> []");
+            replyOk(out);
+            AParcel_writeByteArray(out, &kEmpty, 0);
+            return STATUS_OK;
+        }
+        case kTxSfStartWpsPinDisplay:
+            LOGI("ISupplicantStaIface.startWpsPinDisplay() -> \"\"");
+            replyOk(out);
+            AParcel_writeString(out, "", 0);
+            return STATUS_OK;
+        case kTxSfGetSignalPollResults:
+            LOGI("ISupplicantStaIface.getSignalPollResults() -> []");
+            replyOk(out);
+            AParcel_writeInt32(out, 0);  // SignalPollResult[] count
+            return STATUS_OK;
+        case kTxSfAddQosPolicyRequestForScs:
+        case kTxSfRemoveQosPolicyForScs:
+            LOGI("ISupplicantStaIface tx %u (QoS SCS) -> []", code);
+            replyOk(out);
+            AParcel_writeInt32(out, 0);
+            return STATUS_OK;
+
+        // void methods: acknowledge with no return value
+        case kTxSfAddRxFilter:
+        case kTxSfCancelWps:
+        case kTxSfDisconnect:
+        case kTxSfEnableAutoReconnect:
+        case kTxSfFilsHlpAddRequest:
+        case kTxSfFilsHlpFlushRequest:
+        case kTxSfGenerateSelfDppConfiguration:
+        case kTxSfInitiateAnqpQuery:
+        case kTxSfInitiateHs20IconQuery:
+        case kTxSfInitiateTdlsDiscover:
+        case kTxSfInitiateTdlsSetup:
+        case kTxSfInitiateTdlsTeardown:
+        case kTxSfInitiateVenueUrlAnqpQuery:
+        case kTxSfReassociate:
+        case kTxSfReconnect:
+        case kTxSfSetQosPolicyFeatureEnabled:
+        case kTxSfSendQosPolicyResponse:
+        case kTxSfRemoveAllQosPolicies:
+        case kTxSfRemoveDppUri:
+        case kTxSfRemoveExtRadioWork:
+        case kTxSfRemoveNetwork:
+        case kTxSfRemoveRxFilter:
+        case kTxSfSetBtCoexistenceMode:
+        case kTxSfSetBluetoothCoexistenceScanModeEnabled:
+        case kTxSfSetCountryCode:
+        case kTxSfSetExternalSim:
+        case kTxSfSetMboCellularDataStatus:
+        case kTxSfSetPowerSave:
+        case kTxSfSetSuspendModeEnabled:
+        case kTxSfSetWpsConfigMethods:
+        case kTxSfSetWpsDeviceName:
+        case kTxSfSetWpsDeviceType:
+        case kTxSfSetWpsManufacturer:
+        case kTxSfSetWpsModelName:
+        case kTxSfSetWpsModelNumber:
+        case kTxSfSetWpsSerialNumber:
+        case kTxSfStartDppEnrolleeInitiator:
+        case kTxSfStartDppEnrolleeResponder:
+        case kTxSfStartRxFilter:
+        case kTxSfStartWpsPbc:
+        case kTxSfStartWpsPinKeypad:
+        case kTxSfStartWpsRegistrar:
+        case kTxSfStopDppInitiator:
+        case kTxSfStopDppResponder:
+        case kTxSfStopRxFilter:
+            LOGI("ISupplicantStaIface tx %u -> ok", code);
+            return replyOk(out);
+        case kMetaGetInterfaceVersion:
+            replyOk(out);
+            AParcel_writeInt32(out, 1);
+            return STATUS_OK;
+        case kMetaGetInterfaceHash: {
+            static const char kHash[] = "0000000000000000000000000000000000000000";
+            replyOk(out);
+            AParcel_writeString(out, kHash, static_cast<int32_t>(std::strlen(kHash)));
+            return STATUS_OK;
+        }
+        default:
+            LOGW("ISupplicantStaIface unknown transaction %u", code);
+            return STATUS_UNKNOWN_TRANSACTION;
+    }
+}
+
+int runSupplicantMode() {
+    if (freopen("/data/adb/zelodroid/supplicant-mock.log", "a", stderr) == nullptr) {
+        // fall back to the inherited stderr
+    }
+    LOGI("supplicant-mock starting (AIDL %s)", kSupplicantServiceName);
+    gSuppCbClass = AIBinder_Class_define(kSuppCbDescriptor, onCreate, onDestroy,
+                                         unexpectedCbTransact);
+    gSuppStaCbClass = AIBinder_Class_define(kSuppStaCbDescriptor, onCreate, onDestroy,
+                                            unexpectedCbTransact);
+    gSuppCertCbClass = AIBinder_Class_define(kNonStdCertCbDescriptor, onCreate, onDestroy,
+                                             unexpectedCbTransact);
+    AIBinder_Class* suppClass = AIBinder_Class_define(kISupplicantDescriptor, onCreate,
+                                                      onDestroy, supplicantOnTransact);
+    AIBinder_Class* staClass = AIBinder_Class_define(kSuppStaDescriptor, onCreate, onDestroy,
+                                                     suppStaOnTransact);
+    if (gSuppCbClass == nullptr || gSuppStaCbClass == nullptr || gSuppCertCbClass == nullptr ||
+        suppClass == nullptr || staClass == nullptr) {
+        LOGE("AIBinder_Class_define failed");
+        return 1;
+    }
+    auto setMaxThreads = resolveNdkSymbol<void (*)(uint32_t)>(
+        "ABinderProcess_setThreadPoolMaxThreadCount");
+    auto startPool = resolveNdkSymbol<void (*)(void)>("ABinderProcess_startThreadPool");
+    auto joinPool = resolveNdkSymbol<void (*)(void)>("ABinderProcess_joinThreadPool");
+    auto addService = resolveNdkSymbol<binder_exception_t (*)(AIBinder*, const char*)>(
+        "AServiceManager_addService");
+    auto markVintf = resolveNdkSymbol<void (*)(AIBinder*)>("AIBinder_markVintfStability");
+    if (setMaxThreads == nullptr || startPool == nullptr || joinPool == nullptr ||
+        addService == nullptr) {
+        LOGE("libbinder_ndk does not export the platform manager/process helpers");
+        return 1;
+    }
+    setMaxThreads(4);
+    startPool();
+
+    sp.sta = AIBinder_new(staClass, nullptr);
+    sp.supplicant = AIBinder_new(suppClass, nullptr);
+    if (sp.sta == nullptr || sp.supplicant == nullptr) {
+        LOGE("AIBinder_new failed");
+        return 1;
+    }
+    // The framework client is a platform process: the binders must be
+    // VINTF-stable and the service name declared in the device VINTF manifest
+    // (zelodroid-supplicant.xml fragment).
+    if (markVintf != nullptr) {
+        markVintf(sp.sta);
+        markVintf(sp.supplicant);
+    } else {
+        LOGW("AIBinder_markVintfStability missing; the framework cannot call the mock");
+    }
+    binder_exception_t ex = addService(sp.supplicant, kSupplicantServiceName);
+    if (ex != STATUS_OK) {
+        LOGE("AServiceManager_addService(%s) failed: %d", kSupplicantServiceName, ex);
+        return 1;
+    }
+    LOGI("registered %s (%p)", kSupplicantServiceName, static_cast<void*>(sp.supplicant));
+    joinPool();
+    return 0;
+}
+
 void* onCreate(void* args) { return args; }
 void onDestroy(void* /*userdata*/) {}
 binder_status_t unexpectedCbTransact(AIBinder* /*binder*/, transaction_code_t code,
@@ -1250,6 +1761,9 @@ int runWificondMode() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "wificond") == 0) {
         return runWificondMode();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "supplicant") == 0) {
+        return runSupplicantMode();
     }
     // Keep a disk copy of every log line (probe reads it from /data).
     if (freopen("/data/adb/zelodroid/wifi-mock.log", "a", stderr) == nullptr) {
