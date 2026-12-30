@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 #include "shadowhook.h"
@@ -39,6 +40,7 @@ using OpenFn = int (*)(const char *, int, ...);
 using Open2Fn = int (*)(const char *, int);
 using OpenAt2Fn = int (*)(int, const char *, int);
 using SyscallFn = long (*)(long, ...);
+using UnameFn = int (*)(struct utsname *);
 using FopenFn = FILE *(*)(const char *, const char *);
 
 OpenAtFn orig_openat = nullptr;
@@ -46,6 +48,7 @@ OpenFn orig_open = nullptr;
 Open2Fn orig_open_2 = nullptr;
 OpenAt2Fn orig_openat_2 = nullptr;
 SyscallFn orig_syscall = nullptr;
+UnameFn orig_uname = nullptr;
 FopenFn orig_fopen = nullptr;
 FopenFn orig_fopen64 = nullptr;
 bool hooks_done = false;
@@ -321,6 +324,28 @@ long hook_syscall(long number, ...) {
     return -1;
 }
 
+// uname(2) reports the host hypervisor kernel (7.0.0-1020-azure on the cloud
+// runner). The stage binds a phone release over /proc/sys/kernel/osrelease, so
+// overlay the release field from that file; the rest of the utsname stays.
+int hook_uname(struct utsname *buf) {
+    if (orig_uname == nullptr) return -1;
+    int rc = orig_uname(buf);
+    if (rc == 0 && buf != nullptr) {
+        int fd = real_openat_call(AT_FDCWD, "/proc/sys/kernel/osrelease", O_RDONLY | O_CLOEXEC, 0);
+        if (fd >= 0) {
+            char tmp[128];
+            ssize_t n = read(fd, tmp, sizeof(tmp) - 1);
+            close(fd);
+            while (n > 0 && (tmp[n - 1] == '\n' || tmp[n - 1] == '\r' || tmp[n - 1] == ' ')) --n;
+            if (n > 0 && n < static_cast<ssize_t>(sizeof(buf->release))) {
+                memcpy(buf->release, tmp, static_cast<size_t>(n));
+                buf->release[n] = '\0';
+            }
+        }
+    }
+    return rc;
+}
+
 FILE *hook_fopen(const char *path, const char *mode) {
     if (path != nullptr && mode != nullptr && mode[0] == 'r') {
         bool maps = is_target_path(path, "maps");
@@ -394,9 +419,11 @@ void install_hooks() {
                 reinterpret_cast<void **>(&orig_openat_2));
     hook_symbol("syscall", reinterpret_cast<void *>(hook_syscall),
                 reinterpret_cast<void **>(&orig_syscall));
-    LOGI("hooks installed openat=%p open=%p fopen=%p fopen64=%p open_2=%p openat_2=%p syscall=%p",
+    hook_symbol("uname", reinterpret_cast<void *>(hook_uname),
+                reinterpret_cast<void **>(&orig_uname));
+    LOGI("hooks installed openat=%p open=%p fopen=%p fopen64=%p open_2=%p openat_2=%p syscall=%p uname=%p",
          orig_openat, orig_open, orig_fopen, orig_fopen64, orig_open_2, orig_openat_2,
-         orig_syscall);
+         orig_syscall, orig_uname);
 }
 
 bool name_matches(const char *name, const char *target) {
