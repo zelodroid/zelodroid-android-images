@@ -222,6 +222,7 @@ void transactCallback(AIBinder* cb, transaction_code_t code, AParcel** in) {
 void sendEvent(int32_t event, int32_t status) {
     AIBinder* cb = refCallback();
     if (cb == nullptr) return;
+    LOGI("sendEvent evt=%d status=%d", event, status);
     AParcel* in = nullptr;
     if (AIBinder_prepareTransaction(cb, &in) != STATUS_OK) {
         LOGW("sendEvent: prepareTransaction failed");
@@ -278,6 +279,7 @@ void onNciCommand(const std::vector<uint8_t>& cmd) {
     const uint8_t gid = cmd[0] & 0x0F;
     const uint8_t oid = cmd[1] & 0x3F;
     if (mt != kNciMtCommand) return;  // only commands; data/others are ignored
+    LOGI("NCI rx gid=%u oid=%u len=%zu", static_cast<unsigned>(gid), static_cast<unsigned>(oid), cmd.size());
 
     if (gid == 0x00 && oid == 0x00) {  // CORE_RESET_CMD
         LOGI("NCI CORE_RESET_CMD");
@@ -298,6 +300,7 @@ void onNciCommand(const std::vector<uint8_t>& cmd) {
         // pages and a zero-entry page never completes the event.
         sendRspStatus(0x01, 0x02, 0x01);
     } else if (gid == 0x02 && oid == 0x00) {  // NFCEE_DISCOVER_CMD
+        LOGI("NCI NFCEE_DISCOVER_CMD");
         static const uint8_t kDiscoverRsp[] = {0x00, 0x00};  // OK, 0 NFCEEs
         sendRsp(0x02, 0x00, kDiscoverRsp, sizeof(kDiscoverRsp));
     } else if (gid == 0x02 && oid == 0x01) {  // NFCEE_MODE_SET_CMD
